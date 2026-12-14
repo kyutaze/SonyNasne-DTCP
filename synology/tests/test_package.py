@@ -1,0 +1,362 @@
+#!/usr/bin/env python3
+"""Local tests for the Synology package manager/queue/worker.
+
+Run: python3 -m unittest discover -s synology/tests -v
+No nasne and no real credentials are involved: the rescue engine is
+tests/dummy_rescue.py via the NASNE_RESCUE_RESCUE_CMD test hook.
+"""
+
+import json
+import os
+import socket
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import unittest
+import urllib.request
+from pathlib import Path
+
+SYNOLOGY_DIR = Path(__file__).resolve().parent.parent
+APP_DIR = SYNOLOGY_DIR / "app"
+sys.path.insert(0, str(APP_DIR))
+import queue_lib  # noqa: E402
+from queue_lib import Layout  # noqa: E402
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class QueueLibTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.layout = Layout(Path(self.tmp.name) / "var")
+        self.layout.ensure_dirs()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_atomic_write_and_corrupt_read(self):
+        path = self.layout.var / "x.json"
+        queue_lib.atomic_write_json(path, {"a": 1})
+        self.assertEqual(queue_lib.read_json(path), {"a": 1})
+        path.write_bytes(b"{broken")
+        with self.assertRaises(ValueError):
+            queue_lib.read_json(path)
+        # Broken file is left untouched.
+        self.assertEqual(path.read_bytes(), b"{broken")
+
+    def test_settings_validation(self):
+        settings = queue_lib.save_settings(
+            self.layout, {"concurrency": 2, "nasne_host": "192.0.2.1"})
+        self.assertEqual(settings["concurrency"], 2)
+        with self.assertRaises(ValueError):
+            queue_lib.save_settings(self.layout, {"concurrency": 99})
+        with self.assertRaises(ValueError):
+            queue_lib.save_settings(self.layout, {"port": 80})
+
+    def test_auth_hash_verify(self):
+        queue_lib.save_auth(self.layout, "correct horse battery")
+        record = queue_lib.load_auth(self.layout)
+        self.assertTrue(queue_lib.verify_password(
+            record, "correct horse battery"))
+        self.assertFalse(queue_lib.verify_password(record, "wrong"))
+        mode = stat.S_IMODE(os.stat(str(self.layout.auth_path)).st_mode)
+        self.assertEqual(mode, 0o600)
+
+    def test_job_lifecycle_files(self):
+        job = queue_lib.create_job(self.layout, {
+            "id": "0/1", "content_id": "abc", "title": "T",
+            "resources": [{"cleartext_size": 123}],
+        })
+        self.assertTrue(self.layout.job_path("queued", job["id"]).exists())
+        self.assertEqual(job["progress"]["bytes_total"], 123)
+        queue_lib.move_job(self.layout, job["id"], "queued", "running")
+        jobs = queue_lib.list_jobs(self.layout)
+        self.assertEqual(jobs[0]["_state_dir"], "running")
+
+    def test_corrupt_job_surfaces(self):
+        bad = self.layout.job_path("queued", "badjob")
+        bad.write_bytes(b"not json")
+        jobs = queue_lib.list_jobs(self.layout)
+        self.assertEqual(jobs[0]["status"], "corrupt")
+        self.assertTrue(bad.exists())
+
+    def test_partial_filename_matches_rescue_rules(self):
+        recording = {"content_id": "a/b:c", "title": "題名: テスト/1"}
+        name = queue_lib.partial_filename(recording)
+        self.assertTrue(name.startswith(".a_b_c-"))
+        self.assertTrue(name.endswith(".ts.partial"))
+        self.assertNotIn("/", name[1:])
+
+
+class ManagerIntegrationTest(unittest.TestCase):
+    """End-to-end: manager subprocess + dummy engine."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        root = Path(cls.tmp.name)
+        cls.var = root / "var"
+        cls.target = root / "target"
+        cls.share = root / "share"
+        cls.target.mkdir()
+        cls.share.mkdir()
+        cls.port = free_port()
+        env = dict(os.environ)
+        env["NASNE_RESCUE_RESCUE_CMD"] = json.dumps(
+            [sys.executable, str(SYNOLOGY_DIR / "tests" / "dummy_rescue.py")])
+        env["PYTHONUTF8"] = "1"
+        cls.proc = subprocess.Popen(
+            [sys.executable, str(APP_DIR / "manager.py"),
+             "--var", str(cls.var), "--target", str(cls.target),
+             "--share", str(cls.share), "--port", str(cls.port),
+             "--bind", "127.0.0.1"],
+            env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        )
+        cls.cookie = None
+        deadline = time.time() + 15
+        while time.time() < deadline:
+            try:
+                cls.request("GET", "/api/status")
+                break
+            except Exception:
+                if cls.proc.poll() is not None:
+                    raise RuntimeError(
+                        "manager died: %s" % cls.proc.stdout.read().decode())
+                time.sleep(0.2)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.proc.terminate()
+        try:
+            cls.proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            cls.proc.kill()
+        cls.tmp.cleanup()
+
+    @classmethod
+    def request(cls, method, path, body=None, cookie=True):
+        url = "http://127.0.0.1:%d%s" % (cls.port, path)
+        data = json.dumps(body).encode() if body is not None else None
+        req = urllib.request.Request(url, data=data, method=method)
+        req.add_header("X-Requested-With", "nasne-rescue")
+        if data:
+            req.add_header("Content-Type", "application/json")
+        if cookie and cls.cookie:
+            req.add_header("Cookie", cls.cookie)
+        try:
+            with urllib.request.urlopen(req, timeout=30) as res:
+                payload = json.loads(res.read().decode())
+                set_cookie = res.headers.get("Set-Cookie")
+                if set_cookie:
+                    cls.cookie = set_cookie.split(";")[0]
+                return res.status, payload
+        except urllib.error.HTTPError as exc:
+            return exc.code, json.loads(exc.read().decode())
+
+    def wait_job(self, job_id, statuses, timeout=60):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            _, data = self.request("GET", "/api/jobs")
+            for job in data["jobs"]:
+                if job["id"] == job_id and job["status"] in statuses:
+                    return job
+            time.sleep(0.5)
+        raise AssertionError("job %s did not reach %s" % (job_id, statuses))
+
+    def test_01_setup_and_auth(self):
+        status, data = self.request("GET", "/api/status", cookie=False)
+        self.assertFalse(data["auth_configured"])
+        self.assertFalse(data["authenticated"])
+        # Unauthenticated API access is rejected.
+        status, _ = self.request("GET", "/api/jobs", cookie=False)
+        self.assertEqual(status, 401)
+        # First-run setup.
+        status, _ = self.request(
+            "POST", "/api/setup", {"password": "test-password-1"})
+        self.assertEqual(status, 200)
+        # Setup cannot be repeated.
+        status, _ = self.request(
+            "POST", "/api/setup", {"password": "another-password"})
+        self.assertEqual(status, 409)
+        # Wrong password rejected, right one accepted.
+        saved = type(self).cookie
+        type(self).cookie = None
+        status, _ = self.request(
+            "POST", "/api/login", {"password": "wrong-password"})
+        self.assertEqual(status, 401)
+        status, _ = self.request(
+            "POST", "/api/login", {"password": "test-password-1"})
+        self.assertEqual(status, 200)
+        self.assertIsNotNone(type(self).cookie)
+        self.assertNotEqual(saved, None)
+
+    def test_02_credentials_registration(self):
+        cert = "ab" * 100
+        key = "cd" * 50
+        status, data = self.request("POST", "/api/credentials",
+                                    {"certificate": cert, "private_key": key})
+        self.assertEqual(status, 200)
+        self.assertTrue(data["present"])
+        self.assertEqual(data["certificate_len"], 200)
+        self.assertEqual(data["private_key_len"], 100)
+        # Values are never echoed back.
+        self.assertNotIn(cert, json.dumps(data))
+        cred_path = self.var / "credentials.env"
+        self.assertEqual(stat.S_IMODE(os.stat(str(cred_path)).st_mode), 0o600)
+        # Invalid hex is rejected and does not clobber the stored file.
+        before = cred_path.read_bytes()
+        status, _ = self.request("POST", "/api/credentials",
+                                 {"certificate": "zz", "private_key": key})
+        self.assertEqual(status, 400)
+        self.assertEqual(cred_path.read_bytes(), before)
+
+    def test_03_listing_and_jobs(self):
+        status, listing = self.request("GET", "/api/recordings")
+        self.assertEqual(status, 200)
+        self.assertEqual(len(listing["recordings"]), 3)
+        recordings = {r["content_id"]: r for r in listing["recordings"]}
+
+        status, data = self.request("POST", "/api/jobs", {
+            "recordings": [recordings["rec1"], recordings["rec-fail"]]})
+        self.assertEqual(status, 200)
+        ok_id, fail_id = data["created"]
+
+        job = self.wait_job(ok_id, {"done", "failed"})
+        self.assertEqual(job["status"], "done", job)
+        self.assertEqual(job["result"]["file"], "rec1-Test Show One.ts")
+        self.assertTrue((self.share / "rec1-Test Show One.ts").exists())
+        self.assertEqual(job["progress"]["percent"], 100.0)
+
+        job = self.wait_job(fail_id, {"done", "failed"})
+        self.assertEqual(job["status"], "failed", job)
+        self.assertIn("FAILED", job["error"])
+
+        # Retry requeues; it fails again with the dummy engine.
+        status, _ = self.request("POST", "/api/jobs/%s/retry" % fail_id, {})
+        self.assertEqual(status, 200)
+        job = self.wait_job(fail_id, {"failed"})
+        self.assertEqual(job["attempts"], 1)
+
+        # Delete removes the record but not rescued files.
+        status, _ = self.request("DELETE", "/api/jobs/%s" % ok_id)
+        self.assertEqual(status, 200)
+        self.assertTrue((self.share / "rec1-Test Show One.ts").exists())
+
+    def test_04_cancel_running_job(self):
+        _, listing = self.request("GET", "/api/recordings?cached=1")
+        slow = next(r for r in listing["recordings"]
+                    if r["content_id"] == "rec-slow")
+        _, data = self.request("POST", "/api/jobs", {"recordings": [slow]})
+        job_id = data["created"][0]
+        job = self.wait_job(job_id, {"running"}, timeout=20)
+        # Progress is being mirrored from the partial file.
+        deadline = time.time() + 20
+        while time.time() < deadline:
+            _, data = self.request("GET", "/api/jobs")
+            job = next(j for j in data["jobs"] if j["id"] == job_id)
+            if job["progress"]["bytes_done"] > 0:
+                break
+            time.sleep(0.5)
+        self.assertGreater(job["progress"]["bytes_done"], 0)
+        status, _ = self.request("DELETE", "/api/jobs/%s" % job_id)
+        self.assertEqual(status, 200)
+        job = self.wait_job(job_id, {"cancelled", "failed"}, timeout=30)
+        self.assertEqual(job["status"], "cancelled", job)
+
+    def test_05_settings(self):
+        status, data = self.request("POST", "/api/settings",
+                                    {"concurrency": 2, "timeout_sec": 60})
+        self.assertEqual(status, 200)
+        self.assertEqual(data["concurrency"], 2)
+        status, _ = self.request("POST", "/api/settings",
+                                 {"concurrency": 99})
+        self.assertEqual(status, 400)
+
+
+class RecoveryTest(unittest.TestCase):
+    def test_interrupted_job_requeued_then_failed(self):
+        sys.path.insert(0, str(APP_DIR))
+        import manager as manager_mod
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mgr = manager_mod.Manager(root / "var", root / "target",
+                                      root / "share")
+            job = queue_lib.create_job(mgr.layout, {
+                "id": "0/1", "content_id": "x", "title": "T"})
+            queue_lib.move_job(mgr.layout, job["id"], "queued", "running")
+            running = queue_lib.read_json(
+                mgr.layout.job_path("running", job["id"]))
+            running["status"] = "running"
+            running["attempts"] = 1
+            queue_lib.update_job(mgr.layout, "running", running)
+            mgr.recover_on_startup()
+            self.assertTrue(
+                mgr.layout.job_path("queued", job["id"]).exists())
+
+            # Exhausted attempts -> failed.
+            queue_lib.move_job(mgr.layout, job["id"], "queued", "running")
+            running = queue_lib.read_json(
+                mgr.layout.job_path("running", job["id"]))
+            running["status"] = "running"
+            running["attempts"] = manager_mod.MAX_ATTEMPTS
+            queue_lib.update_job(mgr.layout, "running", running)
+            mgr.recover_on_startup()
+            self.assertTrue(
+                mgr.layout.job_path("failed", job["id"]).exists())
+
+
+class BuildSpkTest(unittest.TestCase):
+    def test_skeleton_spk(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "test.spk"
+            rescue_dir = SYNOLOGY_DIR.parent / "tools" / "dtcpip-rescue"
+            if not (rescue_dir / "rescue.py").exists():
+                rescue_dir = Path(tmp) / "rescue"
+                rescue_dir.mkdir()
+                for name in ("rescue.py", "list_recordings.py", "ts_fix.py"):
+                    (rescue_dir / name).write_text("# stub\n")
+            proc = subprocess.run(
+                [sys.executable, str(SYNOLOGY_DIR / "build_spk.py"),
+                 "--arch", "armv7", "--out", str(out),
+                 "--rescue-dir", str(rescue_dir)],
+                capture_output=True, text=True)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertIn("skeleton", proc.stdout)
+            with tarfile.open(str(out)) as tar:
+                names = tar.getnames()
+                info = tar.extractfile("INFO").read().decode()
+                package_tgz = tar.extractfile("package.tgz").read()
+            for expected in ("INFO", "PACKAGE_ICON.PNG",
+                             "PACKAGE_ICON_256.PNG", "package.tgz",
+                             "scripts/start-stop-status",
+                             "scripts/postinst", "conf/privilege",
+                             "conf/resource",
+                             "WIZARD_UIFILES/install_uifile"):
+                self.assertIn(expected, names)
+            self.assertIn('package="nasne-rescue"', info)
+            self.assertIn('os_min_ver="7.1-42962"', info)
+            self.assertIn('arch="armv7"', info)
+            self.assertIn('checksum="', info)
+            import io
+            with tarfile.open(fileobj=io.BytesIO(package_tgz),
+                              mode="r:gz") as tar:
+                payload = tar.getnames()
+            for expected in ("app/manager.py", "app/worker.py",
+                             "app/queue_lib.py", "app/ui.html",
+                             "app/rescue/rescue.py",
+                             "app/rescue/list_recordings.py",
+                             "app/rescue/ts_fix.py",
+                             "ui/config", "bin/pydtcpip",
+                             "THIRD_PARTY_NOTICES.txt"):
+                self.assertIn(expected, payload)
+
+
+if __name__ == "__main__":
+    unittest.main()

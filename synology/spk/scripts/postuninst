@@ -1,0 +1,5 @@
+#!/bin/sh
+# Nothing to do: the shared folder is created by the data-share worker,
+# rescued files stay in the shared folder across uninstall, and DSM
+# removes the package var directory (queue, settings, credentials).
+exit 0

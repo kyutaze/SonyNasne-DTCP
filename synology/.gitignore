@@ -1,0 +1,4 @@
+dist/
+build-spksrc/
+__pycache__/
+*.spk

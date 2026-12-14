@@ -1,0 +1,751 @@
+#!/usr/bin/env python3
+"""Resident manager for the nasne rescue Synology package.
+
+Responsibilities:
+  - Web UI + JSON API (stdlib http.server, own password authentication)
+  - File-queue supervision: claim queued jobs, spawn one worker process
+    per job (worker.py), reap them, recover interrupted jobs on startup
+  - Recording listing via rescue.py list (no credentials needed)
+  - Credential registration: values arrive once over the Web UI, are
+    written to var/credentials.env (0600) and never read back or shown;
+    only presence and lengths (recorded at registration) are reported.
+    The manager only ever passes the file *path* to the worker.
+
+Stdlib only, Python 3.8+.  Paths come from the environment set by
+scripts/start-stop-status (NASNE_RESCUE_VAR / _TARGET / _SHARE), with
+DSM-layout fallbacks derived from this file's location.
+"""
+
+import argparse
+import json
+import os
+import re
+import secrets
+import signal
+import subprocess
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlparse, parse_qs
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import queue_lib
+from queue_lib import Layout, now_iso
+
+APP_DIR = Path(__file__).resolve().parent
+MAX_ATTEMPTS = 3
+SESSION_TTL_SEC = 12 * 3600
+LISTING_TIMEOUT_SEC = 180
+
+ENGINE_MODULES = [
+    "pydtcpip", "aiohttp", "cryptography", "ecdsa", "ifaddr",
+    "pydantic", "pydantic_settings", "rich", "typer",
+]
+
+
+def default_paths():
+    target = Path(os.environ.get("NASNE_RESCUE_TARGET") or APP_DIR.parent)
+    var = os.environ.get("NASNE_RESCUE_VAR")
+    if not var:
+        # DSM layout: <pkg>/target/app/manager.py, var is <pkg>/var
+        var = str(target.parent / "var")
+    share = os.environ.get("NASNE_RESCUE_SHARE")  # may be None: derive
+    return Path(var), target, (Path(share) if share else None)
+
+
+class Manager(object):
+    def __init__(self, var_dir, target_dir, share_dir=None):
+        self.layout = Layout(var_dir)
+        self.target_dir = Path(target_dir)
+        self.share_override = Path(share_dir) if share_dir else None
+        self.layout.ensure_dirs()
+        self.sessions = {}  # token -> expiry epoch
+        self.workers = {}   # job_id -> subprocess.Popen
+        self.lock = threading.Lock()
+        self.listing_lock = threading.Lock()
+        self.stopping = threading.Event()
+
+    # -------------------------------------------------------------- paths
+
+    def settings(self):
+        return queue_lib.load_settings(self.layout)
+
+    def share_dir(self):
+        if self.share_override is not None:
+            return self.share_override
+        share_name = self.settings().get("share_name") or queue_lib.DEFAULT_SHARE_NAME
+        # DSM data-share symlink: /var/packages/<pkg>/shares/<name>
+        return self.target_dir.parent / "shares" / share_name
+
+    def bundled_python(self):
+        candidate = self.target_dir / "python" / "bin" / "python3"
+        return candidate if candidate.exists() else None
+
+    def engine_status(self):
+        python = self.bundled_python()
+        missing = []
+        if python is None:
+            missing.append("python (同梱 Python ツリーなし)")
+            return {"ready": False, "python": None, "missing": missing}
+        site_packages = list(
+            (self.target_dir / "python" / "lib").glob("python3.*/site-packages")
+        )
+        if not site_packages:
+            missing.extend(ENGINE_MODULES)
+        else:
+            sp = site_packages[0]
+            for module in ENGINE_MODULES:
+                if not (sp / module).exists() and not list(
+                    sp.glob(module + "*.so")
+                ):
+                    missing.append(module)
+        return {
+            "ready": not missing,
+            "python": str(python),
+            "missing": missing,
+        }
+
+    # -------------------------------------------------------- queue runner
+
+    def recover_on_startup(self):
+        """Jobs left in running/ by a previous manager/worker death.
+
+        Finalized jobs (status done/failed/cancelled) are just renamed.
+        Interrupted jobs go back to queued/ until MAX_ATTEMPTS, then
+        failed/.  rescue.py skips already-fetched recordings via its
+        manifest, so re-running a job is safe.
+        """
+        running_dir = self.layout.state_dir("running")
+        for path in sorted(running_dir.glob("*.json")):
+            try:
+                job = queue_lib.read_json(path)
+            except Exception:
+                continue  # corrupt: leave in place, surfaced via API
+            status = job.get("status")
+            if status == "done":
+                queue_lib.move_job(self.layout, job["id"], "running", "done")
+            elif status in ("failed", "cancelled"):
+                queue_lib.move_job(self.layout, job["id"], "running", "failed")
+            elif int(job.get("attempts") or 0) >= MAX_ATTEMPTS:
+                job["status"] = "failed"
+                job["error"] = "中断が繰り返されたため失敗として扱いました"
+                job["finished_at"] = now_iso()
+                queue_lib.update_job(self.layout, "running", job)
+                queue_lib.move_job(self.layout, job["id"], "running", "failed")
+            else:
+                job["status"] = "queued"
+                job["error"] = "前回の中断から再キューしました"
+                queue_lib.update_job(self.layout, "running", job)
+                queue_lib.move_job(self.layout, job["id"], "running", "queued")
+
+    def runner_loop(self):
+        while not self.stopping.wait(1.0):
+            try:
+                self.reap_workers()
+                self.claim_jobs()
+            except Exception as exc:  # keep the resident alive
+                print("runner error: %s" % exc, file=sys.stderr, flush=True)
+
+    def reap_workers(self):
+        with self.lock:
+            finished = [
+                job_id for job_id, proc in self.workers.items()
+                if proc.poll() is not None
+            ]
+            procs = {job_id: self.workers.pop(job_id) for job_id in finished}
+        for job_id, proc in procs.items():
+            state, path = queue_lib.find_job(self.layout, job_id)
+            if state == "running":
+                # Worker died without finalizing (e.g. SIGKILL).
+                try:
+                    job = queue_lib.read_json(path)
+                except Exception:
+                    continue
+                if job.get("status") in ("done",):
+                    queue_lib.move_job(self.layout, job_id, "running", "done")
+                elif job.get("status") in ("failed", "cancelled"):
+                    queue_lib.move_job(self.layout, job_id, "running", "failed")
+                elif int(job.get("attempts") or 0) >= MAX_ATTEMPTS:
+                    job["status"] = "failed"
+                    job["error"] = "ワーカーが異常終了しました (exit %s)" % proc.returncode
+                    job["finished_at"] = now_iso()
+                    queue_lib.update_job(self.layout, "running", job)
+                    queue_lib.move_job(self.layout, job_id, "running", "failed")
+                else:
+                    job["status"] = "queued"
+                    job["error"] = "ワーカー異常終了のため再キューしました"
+                    queue_lib.update_job(self.layout, "running", job)
+                    queue_lib.move_job(self.layout, job_id, "running", "queued")
+
+    def claim_jobs(self):
+        concurrency = int(self.settings().get("concurrency") or 1)
+        with self.lock:
+            active = len(self.workers)
+        if active >= concurrency:
+            return
+        queued_dir = self.layout.state_dir("queued")
+        candidates = []
+        for path in sorted(queued_dir.glob("*.json")):
+            try:
+                job = queue_lib.read_json(path)
+            except Exception:
+                continue
+            candidates.append((job.get("created_at") or "", job["id"]))
+        candidates.sort()
+        for _, job_id in candidates[: concurrency - active]:
+            self.start_worker(job_id)
+
+    def start_worker(self, job_id):
+        try:
+            queue_lib.move_job(self.layout, job_id, "queued", "running")
+        except OSError:
+            return  # claimed or deleted meanwhile
+        python = self.bundled_python() or Path(sys.executable)
+        command = [
+            str(python),
+            str(APP_DIR / "worker.py"),
+            "--var", str(self.layout.var),
+            "--job-id", job_id,
+            "--target", str(self.target_dir),
+            "--share", str(self.share_dir()),
+        ]
+        env = dict(os.environ)
+        env["PYTHONUTF8"] = "1"
+        proc = subprocess.Popen(
+            command, env=env, start_new_session=True,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        with self.lock:
+            self.workers[job_id] = proc
+
+    def cancel_job(self, job_id):
+        with self.lock:
+            proc = self.workers.get(job_id)
+        if proc is not None and proc.poll() is None:
+            try:
+                os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+            except OSError:
+                pass
+            return True
+        return False
+
+    # ------------------------------------------------------------- listing
+
+    def fetch_listing(self, host_override=None):
+        """Run rescue.py list; cache and return the listing dict."""
+        with self.listing_lock:
+            settings = self.settings()
+            host = (host_override if host_override is not None
+                    else settings.get("nasne_host") or "").strip()
+            override = os.environ.get("NASNE_RESCUE_RESCUE_CMD")
+            args = ["list"]
+            args += [
+                "--credentials", str(self.layout.credentials_path),
+                "--data-dir", str(self.layout.engine_data_dir),
+                "--out-dir", str(self.share_dir()),
+                "--logs-dir", str(self.layout.logs_dir),
+            ]
+            if host:
+                args += ["--host", host]
+            if override:
+                command = json.loads(override) + args
+                env = dict(os.environ)
+            else:
+                python = self.bundled_python()
+                if python is None:
+                    raise RuntimeError(
+                        "同梱 Python がありません (骨格パッケージ)。救出エンジンを含む .spk が必要です"
+                    )
+                command = [str(python), str(APP_DIR / "rescue" / "rescue.py")] + args
+                env = dict(os.environ)
+                for key in list(env):
+                    if key.startswith("PYDTCPIP_"):
+                        del env[key]
+                env["PYDTCPIP_PYTHON"] = str(python)
+                wrapper = self.target_dir / "bin" / "pydtcpip"
+                if wrapper.exists():
+                    env["PYDTCPIP_BIN"] = str(wrapper)
+            env["PYTHONUTF8"] = "1"
+            env["PYTHONIOENCODING"] = "utf-8"
+            proc = subprocess.run(
+                command, capture_output=True, env=env,
+                timeout=LISTING_TIMEOUT_SEC,
+            )
+            stdout = proc.stdout.decode("utf-8", errors="replace")
+            stderr = proc.stderr.decode("utf-8", errors="replace")
+            if proc.returncode != 0:
+                lines = [l for l in stderr.strip().splitlines() if l.strip()]
+                raise RuntimeError(
+                    lines[-1] if lines else "一覧取得に失敗しました (exit %s)" % proc.returncode
+                )
+            listing = json.loads(stdout)
+            listing["_fetched_at"] = now_iso()
+            listing["_host"] = host
+            queue_lib.atomic_write_json(self.layout.listing_path, listing)
+            return listing
+
+    def cached_listing(self):
+        if self.layout.listing_path.exists():
+            try:
+                return queue_lib.read_json(self.layout.listing_path)
+            except Exception:
+                return None
+        return None
+
+    # --------------------------------------------------------- credentials
+
+    def credentials_status(self):
+        present = self.layout.credentials_path.exists()
+        status = {"present": present, "certificate_len": None, "private_key_len": None}
+        if present and self.layout.credentials_meta_path.exists():
+            try:
+                meta = queue_lib.read_json(self.layout.credentials_meta_path)
+                status["certificate_len"] = meta.get("certificate_len")
+                status["private_key_len"] = meta.get("private_key_len")
+                status["registered_at"] = meta.get("registered_at")
+            except Exception:
+                pass
+        return status
+
+    def register_credentials(self, certificate, private_key):
+        cert = re.sub(r"\s+", "", certificate or "")
+        key = re.sub(r"\s+", "", private_key or "")
+        for label, value in (("証明書", cert), ("秘密鍵", key)):
+            if not value:
+                raise ValueError("%sが空です" % label)
+            if len(value) % 2 != 0 or not re.fullmatch(r"[0-9a-fA-F]+", value):
+                raise ValueError("%sは偶数桁の hex 文字列で入力してください" % label)
+        body = (
+            "# pydtcpip credentials (registered via Web UI)\n"
+            "PYDTCPIP_CERTIFICATE=%s\n"
+            "PYDTCPIP_PRIVATE_KEY=%s\n" % (cert, key)
+        )
+        queue_lib.atomic_write_bytes(
+            self.layout.credentials_path, body.encode("utf-8"), mode=0o600
+        )
+        # Lengths only; values are never read back.
+        queue_lib.atomic_write_json(
+            self.layout.credentials_meta_path,
+            {
+                "certificate_len": len(cert),
+                "private_key_len": len(key),
+                "registered_at": now_iso(),
+            },
+            mode=0o600,
+        )
+        return self.credentials_status()
+
+    def delete_credentials(self):
+        for path in (self.layout.credentials_path,
+                     self.layout.credentials_meta_path):
+            try:
+                path.unlink()
+            except OSError:
+                pass
+        return self.credentials_status()
+
+    # ---------------------------------------------------------------- auth
+
+    def auth_configured(self):
+        return queue_lib.load_auth(self.layout) is not None
+
+    def check_password(self, password):
+        record = queue_lib.load_auth(self.layout)
+        if record is None:
+            return False
+        return queue_lib.verify_password(record, password or "")
+
+    def new_session(self):
+        token = secrets.token_urlsafe(32)
+        with self.lock:
+            self.sessions[token] = time.time() + SESSION_TTL_SEC
+        return token
+
+    def session_valid(self, token):
+        if not token:
+            return False
+        with self.lock:
+            expiry = self.sessions.get(token)
+            if expiry is None:
+                return False
+            if expiry < time.time():
+                del self.sessions[token]
+                return False
+            return True
+
+    def drop_session(self, token):
+        with self.lock:
+            self.sessions.pop(token, None)
+
+
+# --------------------------------------------------------------------- HTTP
+
+def make_handler(manager):
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        server_version = "nasne-rescue"
+
+        def log_message(self, fmt, *args):
+            sys.stderr.write("%s %s\n" % (self.address_string(), fmt % args))
+
+        # ------------------------------------------------------ helpers
+
+        def send_json(self, obj, status=200, extra_headers=None):
+            body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            for key, value in (extra_headers or {}).items():
+                self.send_header(key, value)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def send_error_json(self, message, status=400):
+            self.send_json({"error": message}, status=status)
+
+        def read_body_json(self):
+            length = int(self.headers.get("Content-Length") or 0)
+            if length <= 0:
+                return {}
+            raw = self.rfile.read(length)
+            return json.loads(raw.decode("utf-8"))
+
+        def session_token(self):
+            cookie = self.headers.get("Cookie") or ""
+            for part in cookie.split(";"):
+                name, _, value = part.strip().partition("=")
+                if name == "nasne_rescue_session":
+                    return value
+            return None
+
+        def require_auth(self):
+            if manager.session_valid(self.session_token()):
+                return True
+            self.send_error_json("ログインが必要です", status=401)
+            return False
+
+        def require_csrf_header(self):
+            # SameSite=Strict cookie + custom header on mutations.
+            if self.headers.get("X-Requested-With") == "nasne-rescue":
+                return True
+            self.send_error_json("不正なリクエストです", status=403)
+            return False
+
+        # ---------------------------------------------------------- GET
+
+        def do_GET(self):
+            parsed = urlparse(self.path)
+            path = parsed.path
+            try:
+                if path in ("/", "/index.html"):
+                    return self.serve_ui()
+                if path == "/api/status":
+                    return self.api_status()
+                if path == "/api/jobs":
+                    if self.require_auth():
+                        return self.send_json(
+                            {"jobs": queue_lib.list_jobs(manager.layout)}
+                        )
+                    return
+                if path == "/api/recordings":
+                    if not self.require_auth():
+                        return
+                    query = parse_qs(parsed.query)
+                    if query.get("cached", ["0"])[0] == "1":
+                        listing = manager.cached_listing()
+                        if listing is None:
+                            return self.send_error_json(
+                                "キャッシュされた一覧がありません", status=404
+                            )
+                        return self.send_json(listing)
+                    host = query.get("host", [None])[0]
+                    try:
+                        return self.send_json(manager.fetch_listing(host))
+                    except Exception as exc:
+                        return self.send_error_json(str(exc), status=502)
+                if path == "/api/credentials":
+                    if self.require_auth():
+                        return self.send_json(manager.credentials_status())
+                    return
+                if path == "/api/settings":
+                    if self.require_auth():
+                        return self.send_json(manager.settings())
+                    return
+                return self.send_error_json("not found", status=404)
+            except BrokenPipeError:
+                pass
+            except Exception as exc:
+                try:
+                    self.send_error_json("内部エラー: %s" % exc, status=500)
+                except Exception:
+                    pass
+
+        def serve_ui(self):
+            ui_path = APP_DIR / "ui.html"
+            body = ui_path.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def api_status(self):
+            authed = manager.session_valid(self.session_token())
+            status = {
+                "package": queue_lib.PACKAGE_NAME,
+                "version": queue_lib.VERSION,
+                "auth_configured": manager.auth_configured(),
+                "authenticated": authed,
+            }
+            if authed:
+                jobs = queue_lib.list_jobs(manager.layout)
+                counts = {}
+                for job in jobs:
+                    counts[job.get("status")] = counts.get(job.get("status"), 0) + 1
+                status.update({
+                    "engine": manager.engine_status(),
+                    "credentials": manager.credentials_status(),
+                    "share_dir": str(manager.share_dir()),
+                    "share_exists": manager.share_dir().exists(),
+                    "job_counts": counts,
+                    "settings": manager.settings(),
+                })
+            return self.send_json(status)
+
+        # --------------------------------------------------------- POST
+
+        def do_POST(self):
+            path = urlparse(self.path).path
+            try:
+                if not self.require_csrf_header():
+                    return
+                body = self.read_body_json()
+                if path == "/api/setup":
+                    return self.api_setup(body)
+                if path == "/api/login":
+                    return self.api_login(body)
+                if path == "/api/logout":
+                    manager.drop_session(self.session_token())
+                    return self.send_json({"ok": True})
+                if not self.require_auth():
+                    return
+                if path == "/api/password":
+                    return self.api_password(body)
+                if path == "/api/jobs":
+                    return self.api_create_jobs(body)
+                if path == "/api/credentials":
+                    try:
+                        status = manager.register_credentials(
+                            body.get("certificate"), body.get("private_key")
+                        )
+                    except ValueError as exc:
+                        return self.send_error_json(str(exc))
+                    return self.send_json(status)
+                if path == "/api/settings":
+                    try:
+                        settings = queue_lib.save_settings(manager.layout, body)
+                    except (ValueError, TypeError) as exc:
+                        return self.send_error_json(str(exc))
+                    return self.send_json(settings)
+                match = re.fullmatch(r"/api/jobs/([A-Za-z0-9-]+)/retry", path)
+                if match:
+                    return self.api_retry_job(match.group(1))
+                return self.send_error_json("not found", status=404)
+            except BrokenPipeError:
+                pass
+            except Exception as exc:
+                try:
+                    self.send_error_json("内部エラー: %s" % exc, status=500)
+                except Exception:
+                    pass
+
+        def api_setup(self, body):
+            if manager.auth_configured():
+                return self.send_error_json(
+                    "パスワードは設定済みです", status=409
+                )
+            password = body.get("password") or ""
+            if len(password) < 8:
+                return self.send_error_json(
+                    "パスワードは 8 文字以上にしてください"
+                )
+            queue_lib.save_auth(manager.layout, password)
+            return self.login_response()
+
+        def api_login(self, body):
+            if not manager.auth_configured():
+                return self.send_error_json(
+                    "先にパスワードを設定してください", status=409
+                )
+            if not manager.check_password(body.get("password")):
+                time.sleep(0.5)
+                return self.send_error_json(
+                    "パスワードが違います", status=401
+                )
+            return self.login_response()
+
+        def login_response(self):
+            token = manager.new_session()
+            cookie = (
+                "nasne_rescue_session=%s; Path=/; HttpOnly; "
+                "SameSite=Strict; Max-Age=%d" % (token, SESSION_TTL_SEC)
+            )
+            return self.send_json(
+                {"ok": True}, extra_headers={"Set-Cookie": cookie}
+            )
+
+        def api_password(self, body):
+            if not manager.check_password(body.get("current")):
+                return self.send_error_json(
+                    "現在のパスワードが違います", status=401
+                )
+            new_password = body.get("new") or ""
+            if len(new_password) < 8:
+                return self.send_error_json(
+                    "パスワードは 8 文字以上にしてください"
+                )
+            queue_lib.save_auth(manager.layout, new_password)
+            return self.send_json({"ok": True})
+
+        def api_create_jobs(self, body):
+            recordings = body.get("recordings") or []
+            if not recordings:
+                return self.send_error_json("録画が選択されていません")
+            settings = manager.settings()
+            fix = body.get("fix")
+            if fix is None:
+                fix = settings.get("fix_default", False)
+            created = []
+            for recording in recordings:
+                if not recording.get("content_id") and not recording.get("id"):
+                    return self.send_error_json("録画 ID がありません")
+                job = queue_lib.create_job(
+                    manager.layout, recording,
+                    fix=bool(fix), force=bool(body.get("force")),
+                )
+                created.append(job["id"])
+            return self.send_json({"created": created})
+
+        def api_retry_job(self, job_id):
+            state, path = queue_lib.find_job(manager.layout, job_id)
+            if state is None:
+                return self.send_error_json("ジョブがありません", status=404)
+            if state != "failed":
+                return self.send_error_json(
+                    "失敗したジョブだけ再実行できます", status=409
+                )
+            job = queue_lib.read_json(path)
+            job["status"] = "queued"
+            job["error"] = None
+            job["attempts"] = 0
+            queue_lib.update_job(manager.layout, "failed", job)
+            queue_lib.move_job(manager.layout, job_id, "failed", "queued")
+            return self.send_json({"ok": True})
+
+        # ------------------------------------------------------- DELETE
+
+        def do_DELETE(self):
+            path = urlparse(self.path).path
+            try:
+                if not self.require_csrf_header():
+                    return
+                if not self.require_auth():
+                    return
+                if path == "/api/credentials":
+                    return self.send_json(manager.delete_credentials())
+                match = re.fullmatch(r"/api/jobs/([A-Za-z0-9-]+)", path)
+                if match:
+                    return self.api_delete_job(match.group(1))
+                return self.send_error_json("not found", status=404)
+            except BrokenPipeError:
+                pass
+            except Exception as exc:
+                try:
+                    self.send_error_json("内部エラー: %s" % exc, status=500)
+                except Exception:
+                    pass
+
+        def api_delete_job(self, job_id):
+            state, path = queue_lib.find_job(manager.layout, job_id)
+            if state is None:
+                return self.send_error_json("ジョブがありません", status=404)
+            if state == "running":
+                # Cancel: worker marks the job cancelled and moves it to
+                # failed/; the record stays visible for confirmation.
+                if manager.cancel_job(job_id):
+                    return self.send_json({"ok": True, "cancelling": True})
+                return self.send_error_json(
+                    "実行中ジョブのワーカーが見つかりません", status=409
+                )
+            # queued/done/failed: remove the job record only.  Rescued
+            # files in the shared folder are never deleted here.
+            try:
+                path.unlink()
+            except OSError as exc:
+                return self.send_error_json(str(exc), status=500)
+            return self.send_json({"ok": True})
+
+    return Handler
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="nasne rescue manager")
+    parser.add_argument("--var")
+    parser.add_argument("--target")
+    parser.add_argument("--share")
+    parser.add_argument("--port", type=int)
+    parser.add_argument("--bind", default="0.0.0.0")
+    args = parser.parse_args(argv)
+
+    var_dir, target_dir, share_dir = default_paths()
+    if args.var:
+        var_dir = Path(args.var)
+    if args.target:
+        target_dir = Path(args.target)
+    if args.share:
+        share_dir = Path(args.share)
+
+    manager = Manager(var_dir, target_dir, share_dir)
+    manager.recover_on_startup()
+
+    port = args.port or int(os.environ.get("NASNE_RESCUE_PORT") or 0) \
+        or int(manager.settings().get("port") or queue_lib.DEFAULT_PORT)
+
+    runner = threading.Thread(target=manager.runner_loop, daemon=True)
+    runner.start()
+
+    server = ThreadingHTTPServer((args.bind, port), make_handler(manager))
+    server.daemon_threads = True
+    print(
+        "nasne-rescue manager listening on %s:%d (var=%s target=%s share=%s)"
+        % (args.bind, port, var_dir, target_dir, manager.share_dir()),
+        flush=True,
+    )
+
+    def on_sigterm(signum, frame):
+        manager.stopping.set()
+        threading.Thread(target=server.shutdown, daemon=True).start()
+
+    signal.signal(signal.SIGTERM, on_sigterm)
+    signal.signal(signal.SIGINT, on_sigterm)
+    try:
+        server.serve_forever()
+    finally:
+        manager.stopping.set()
+        with manager.lock:
+            procs = list(manager.workers.values())
+        for proc in procs:
+            if proc.poll() is None:
+                try:
+                    os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+                except OSError:
+                    pass
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
