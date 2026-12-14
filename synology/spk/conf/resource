@@ -1,0 +1,15 @@
+{
+    "data-share": {
+        "shares": [
+            {
+                "name": "{{wizard_share_name}}",
+                "permission": {
+                    "rw": ["sc-@@PACKAGE@@"]
+                }
+            }
+        ]
+    },
+    "port-config": {
+        "protocol-file": "ui/@@PACKAGE@@.sc"
+    }
+}

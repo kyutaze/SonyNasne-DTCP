@@ -1,0 +1,5 @@
+#!/bin/sh
+. "$(dirname "$0")/common.sh"
+mkdir -p "${PKG_VAR}"
+"${PKG_PYTHON}" "${PKG_DEST}/app/postinst.py"
+exit $?

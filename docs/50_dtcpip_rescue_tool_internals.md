@@ -31,7 +31,7 @@
 
 ### 2.4 ログの範囲
 
-- `logs/` に残るのは、録画 ID・タイトル・資格情報ファイルのパス・存在の有無・pydtcpip の終了コード・バイト数と、pydtcpip 自身の stderr 出力のみである。鍵の値は構造上含まれない (読み込み失敗時の pydtcpip のエラーメッセージがファイルパスと変数名のみを含むことは docs/48 §4 で実物確認済み)。
+- `logs/` に残るのは、録画 ID・タイトル・資格情報ファイルのパス・存在の有無・pydtcpip の終了コード・バイト数・時間切れの有無と、pydtcpip 自身の stderr 出力のみである。鍵の値は構造上含まれない (読み込み失敗時の pydtcpip のエラーメッセージがファイルパスと変数名のみを含むことは docs/48 §4 で実物確認済み)。
 
 ## 3. 転送方式の内部
 
@@ -59,9 +59,15 @@ pydtcpip --data-dir <data-dir> stream --server <description URL> --id <object ID
 
 ### 3.4 失敗時の意味論と保存
 
-- リトライなしの単一試行。終了コード非 0 または 0 バイトなら失敗として、途中データは `.partial` に残し、manifest には入れない。
-- 成功時はアトミックにリネームし、SHA-256 を計算して sidecar JSON (`<content_id>-<タイトル>.ts.json`) と manifest を更新する。
+- リトライなしの単一試行。次のどれかなら失敗として、途中データは `.partial` に残し、manifest には入れない (2026-12-10 に条件を追加)。
+  - pydtcpip の終了コードが 0 でない。
+  - 転送量が最小値 (`MIN_TRANSFER_BYTES` = 188,000 バイト = TS パケット 1000 個分、`--min-bytes` で変更可) 未満。以前の条件は「0 バイト」だけで、188 バイトのような明らかに途切れた転送が成功として確定し得た。最小値は暫定の下限で、録画の本来の長さとの照合ではない (cleartextSize との照合は未実装)。
+  - 時間切れ (`--timeout`)。`subprocess.run` が子プロセスを kill して回収してから `TimeoutExpired` を送出するので、録画ごとに捕捉して失敗とし、`fetch-all` は次の録画へ進む。以前は捕捉しておらず、1 件の時間切れで `fetch-all` 全体が止まった。
+- `.partial` は排他作成 (`open('xb')`) で作り、既存のファイルを切り詰めない。同じパスに前回の途中データがあれば、`.<ファイル名>.partial.<日時>` (重複時は `-<連番>` を付加) へ退避してから作る。GUI が固定の `.partial` パスの大きさで進捗を測るため、パス自体は変えていない。退避は削除しないので、失敗を繰り返すとディスクを使う。
+- 成功時の確定順序: 同時更新を防ぐ作業ディレクトリ `out/.rescue-update` を排他作成し、sidecar JSON (`<content_id>-<タイトル>.ts.json`)・`manifest.json`・`SHA256SUMS.txt` の新しい内容と元の控えをそこに用意する。メタデータを先に置き換え、最後に `.partial` を出力名へ `os.replace` する。途中で失敗したら、置き換え済みのメタデータを元に戻して失敗とする。戻すこと自体に失敗した場合は作業ディレクトリ (控え入り) を残し、その場所を表示する。`out/.rescue-update` が残っている間は、後続の取得・変換は失敗として中止する。プロセスが kill された後の自動復旧はしない。
+- 出力ファイル名が manifest 上で別の content_id に割り当て済みなら、上書きせず失敗とする (ファイル名は整形したタイトルを含むので、別の録画が同じ名前になり得る)。manifest・sidecar がシンボリックリンクの場合も失敗とする。
 - 既に manifest にある録画は自動スキップする (`--force` で再取得)。
+- `--fix` の変換は、取得したばかりの生データ (変換元) から作業ディレクトリに書き、sidecar の `fixed` (変換版の場所・SHA-256・変換元の SHA-256 `source_sha256`) を更新してから `out/fixed/` へ置き換える。既存の変換版を使い回すのは、`source_sha256` と変換版の SHA-256 が両方とも記録と一致する場合だけで、`--force` で取り直した録画には古い変換版を使わない。変換の失敗は従来どおり救出の失敗とは分けて表示する。
 - ファイル名のタイトル部分は `sanitize_title()` で整形する (pydtcpip CLI と同じ規則: ファイル名に使えない文字を `_` に置換し、UTF-8 で 200 バイトまでに切り詰める等)。
 
 ## 4. 列挙の内部
@@ -70,7 +76,7 @@ pydtcpip --data-dir <data-dir> stream --server <description URL> --id <object ID
 - ライブチューナーのチャンネルは DIDL 上 `object.item.videoItem.videoBroadcast` として現れるため除外する (pydtcpip CLI 自身の録画/チャンネルの区別と同じ)。
 - 同一録画は all / ジャンル別 / 日付別の各コンテナに別々の object ID で現れる。録画の同一性は object ID 末尾の `pvr?id=` の値 (content_id) とし、代表エントリは `0/video/all/` のものを採る (docs/48 §2.2)。
 - JSON の項目: タイトル、content_id と object ID、日時、長さ、チャンネル名、概要、ジャンル、res 一覧 (URL、protocolInfo、cleartextSize)、残コピー数 (`av:COGCount` 由来)、Move 可否。
-- サーバーの選択は、発見プロファイル `sie_nasne` に一致するものを優先し、無ければ単一サーバーへフォールバックする。Windows / Mac でプロファイル名が `sie_nasne` でなく `nasne` と表示される現象は未確定のまま (docs/49 §6・§8.3)。
+- サーバーの選択は、発見プロファイル `nasne` または `sie_nasne` に一致するものを優先し、無ければ単一サーバーへフォールバックする。2026-12-10 時点の手元の pydtcpip では、nasne のプロファイル定義の名前は `nasne` だった (`pydtcpip/dlna/profiles/nasne.py`)。以前は `sie_nasne` だけを照合していたため、複数のサーバーが見つかった環境で nasne を選べなかった。Linux で `sie_nasne` と表示された環境 (docs/49 §6・§8.3) が、pydtcpip の版の違いによるものかは未確認。
 
 ## 5. 設定の解決順序
 
@@ -117,6 +123,8 @@ out/
   manifest.json          救出済み一覧 (SHA-256 つき)
   SHA256SUMS.txt         sha256sum -c で検証できる形式
   .*.partial             転送途中のファイル (失敗時はここに残る。manifest には入らない)
+  .*.partial.<日時>      再取得時に退避した前回の途中データ (自動では消さない)
+  .rescue-update/        manifest 等を更新する間だけある作業ディレクトリ (残っていれば中断の痕跡。§3.4)
 data/
   credentials.env        資格情報 (本人のみが書く)
   srm.bin                初回 AKE 成功時に pydtcpip が自動保存する SRM

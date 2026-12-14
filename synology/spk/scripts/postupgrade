@@ -1,0 +1,19 @@
+#!/bin/sh
+# Runs as the package user (sc-@@PACKAGE@@), like every other
+# ctrl-script: DSM 7 refuses to install an unsigned package that
+# asks for root privilege in any ctrl-script, so no script may
+# declare "run-as": "root" (v0.1.2 was rejected on DS216j for
+# exactly that).
+#
+# Versions <= 0.1.1 did not declare "username" in conf/privilege,
+# so var/ may be owned by DSM's default package user instead of
+# sc-@@PACKAGE@@.  Without root that cannot be chown-absorbed
+# here; the manager detects unreadable var/ files, preserves them
+# aside (renamed, never deleted) and guides re-registration from
+# the Web UI.  This script only refreshes config/auth from the
+# wizard answers on a best-effort basis and must not fail the
+# upgrade.
+. "$(dirname "$0")/common.sh"
+mkdir -p "${PKG_VAR}" 2>/dev/null || true
+"${PKG_PYTHON}" "${PKG_DEST}/app/postinst.py" || true
+exit 0

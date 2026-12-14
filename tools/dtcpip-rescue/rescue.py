@@ -56,12 +56,15 @@ import re
 import shutil
 import subprocess
 import sys
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 
 TOOL_DIR = Path(__file__).resolve().parent
 LIST_SCRIPT = TOOL_DIR / 'list_recordings.py'
+# Reject tiny fragments (fewer than 1,000 standard TS packets' worth of data).
+MIN_TRANSFER_BYTES = 188 * 1000
 
 # Legacy layouts from the original work area (compatibility defaults,
 # used only when they actually exist on this machine).
@@ -102,6 +105,7 @@ class Config:
     logs_dir: Path
     pydtcpip_home: Path | None
     host: str | None = None
+    min_transfer_bytes: int = MIN_TRANSFER_BYTES
 
     @property
     def listings_dir(self) -> Path:
@@ -132,6 +136,7 @@ def resolve_config(
     logs_dir: str | None = None,
     pydtcpip_home: str | None = None,
     host: str | None = None,
+    min_transfer_bytes: int = MIN_TRANSFER_BYTES,
 ) -> Config:
     """Resolve all paths from explicit values, environment, and defaults."""
     base = LEGACY_ROOT if LEGACY_ROOT.is_dir() else TOOL_DIR
@@ -168,6 +173,7 @@ def resolve_config(
         logs_dir=logs_path,
         pydtcpip_home=home,
         host=host_value,
+        min_transfer_bytes=min_transfer_bytes,
     )
 
 
@@ -306,10 +312,13 @@ def _pydtcpip_python_or_exit(config: Config) -> Path:
     return python
 
 
-def _list_command(config: Config, python: Path, probe: bool = False) -> list[str]:
+def _list_command(config: Config, python: Path, probe: bool = False,
+                  discover: bool = False) -> list[str]:
     command = [str(python), str(LIST_SCRIPT)]
     if probe:
         command.append('--probe')
+    if discover:
+        command.append('--discover')
     if config.host:
         command += ['--host', config.host]
     return command
@@ -333,6 +342,20 @@ def run_listing(config: Config) -> dict:
     path = config.listings_dir / f'{stamp()}.json'
     path.write_text(proc.stdout, encoding='utf-8')
     return listing
+
+
+def discover_servers(config: Config) -> dict:
+    """List every discovered nasne (for choosing among units)."""
+    python = _pydtcpip_python_or_exit(config)
+    proc = subprocess.run(
+        _list_command(config, python, discover=True),
+        capture_output=True, encoding='utf-8', errors='replace',
+        env=child_env(),
+    )
+    if proc.returncode != 0:
+        lines = [line for line in proc.stderr.strip().splitlines() if line.strip()]
+        raise SystemExit(lines[-1] if lines else f'discover failed (exit {proc.returncode})')
+    return json.loads(proc.stdout)
 
 
 def probe_server(config: Config) -> dict:
@@ -366,88 +389,154 @@ def sha256_of(path: Path) -> str:
 
 
 def read_manifest(config: Config) -> list[dict]:
+    if config.manifest_path.is_symlink():
+        raise OSError(f'manifest is a symbolic link: {config.manifest_path}')
     if config.manifest_path.exists():
         return json.loads(config.manifest_path.read_text(encoding='utf-8'))['entries']
     return []
 
 
-def update_manifest(config: Config, entry: dict) -> None:
-    entries = [e for e in read_manifest(config) if e['id'] != entry['id']]
-    # (manifest entries are keyed by content_id)
+def manifest_updates(config: Config, entries: list[dict], entry: dict) -> dict[Path, str]:
+    entries = [e for e in entries if e['id'] != entry['id']]
     entries.append(entry)
     entries.sort(key=lambda item: item['id'])
-    config.manifest_path.write_text(
-        json.dumps(
+    lines = [f"{item['sha256']}  {item['file']}" for item in entries]
+    return {
+        config.manifest_path: json.dumps(
             {'generated_at': datetime.now().isoformat(timespec='seconds'), 'entries': entries},
             ensure_ascii=False,
             indent=2,
-        )
-        + '\n',
-        encoding='utf-8',
-    )
-    lines = [f"{item['sha256']}  {item['file']}" for item in entries]
-    config.sha256sums_path.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+        ) + '\n',
+        config.sha256sums_path: '\n'.join(lines) + '\n',
+    }
 
 
-def _record_fixed(config: Config, filename: str, fixed: dict) -> None:
-    """Record a converted file in the sidecar `.ts.json`.
+def entries_for_output(config: Config, filename: str, content_id: str) -> list[dict]:
+    entries = read_manifest(config)
+    if any(entry['file'] == filename and entry['id'] != content_id for entry in entries):
+        raise FileExistsError(f'output is already assigned to another recording: {filename}')
+    return entries
 
-    The sidecar's `fetched` block (and the manifest) keep describing the
-    rescued bytes; the converted file gets its own `fixed` block with
-    its location and SHA-256, so the two are never confused.
-    """
-    sidecar_path = config.out_dir / f'{filename}.json'
+
+class MetadataRollbackError(OSError):
+    pass
+
+
+@contextmanager
+def output_update(config: Config):
+    """Serialize updates to the shared manifest and its companion files."""
+    work = config.out_dir / '.rescue-update'
     try:
-        sidecar = json.loads(sidecar_path.read_text(encoding='utf-8'))
-    except Exception:
-        sidecar = {'file': filename}
-    sidecar['fixed'] = fixed
-    sidecar_path.write_text(
-        json.dumps(sidecar, ensure_ascii=False, indent=2) + '\n', encoding='utf-8'
-    )
+        work.mkdir()
+    except FileExistsError:
+        raise OSError(
+            f'another update is running, or an earlier update was interrupted: {work} '
+            '(check that no other rescue is running and inspect any backups in it before removing it)'
+        ) from None
+    try:
+        yield work
+    except MetadataRollbackError:
+        raise  # Leave backups in place for recovery.
+    except BaseException:
+        shutil.rmtree(work)
+        raise
+    else:
+        shutil.rmtree(work)
 
 
-def convert_fetched(config: Config, filename: str, *, emit=print) -> bool:
+def publish_output(work: Path, staged_data: Path, output: Path, updates: dict[Path, str]) -> None:
+    """Stage metadata first, then replace the data after all metadata updates succeed."""
+    work.mkdir()
+    prepared = []
+    for index, (path, contents) in enumerate(updates.items()):
+        if path.is_symlink() or (path.exists() and not path.is_file()):
+            raise OSError(f'metadata path is not a regular file: {path}')
+        backup = None
+        if path.exists():
+            backup = work / f'{index}.old'
+            shutil.copy2(path, backup)
+        staged = work / f'{index}.new'
+        staged.write_text(contents, encoding='utf-8')
+        prepared.append((path, staged, backup))
+
+    replaced = []
+    try:
+        for path, staged, backup in prepared:
+            os.replace(staged, path)
+            replaced.append((path, backup))
+        os.replace(staged_data, output)
+    except BaseException as error:
+        rollback_errors = []
+        for path, backup in reversed(replaced):
+            try:
+                if backup is None:
+                    path.unlink()
+                else:
+                    os.replace(backup, path)
+            except OSError as rollback_error:
+                rollback_errors.append(str(rollback_error))
+        if rollback_errors:
+            raise MetadataRollbackError(
+                f'{error}; metadata rollback failed ({", ".join(rollback_errors)}); backups: {work}'
+            ) from error
+        raise
+
+
+def convert_fetched(config: Config, filename: str, work: Path, *, source_digest=None, emit=print) -> bool:
     """Convert a fetched TS with ts_fix into `out/fixed/<filename>`.
 
     A post-process on the rescued file only: it reads no credentials,
     does not touch the manifest / SHA256SUMS, and a failure is reported
     separately (the rescue itself stays successful). Returns True when
-    the converted file is in place afterwards.
+    the converted file is in place afterwards. Metadata errors propagate.
     """
     import ts_fix
 
     src = config.out_dir / filename
     dst = config.fixed_dir / filename
-    if dst.exists():
+    sidecar_path = config.out_dir / f'{filename}.json'
+    if sidecar_path.is_symlink():
+        raise OSError(f'sidecar is a symbolic link: {sidecar_path}')
+    try:
+        sidecar = json.loads(sidecar_path.read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        sidecar = {'file': filename}
+    previous = sidecar.get('fixed') or {}
+    source_digest = source_digest or sha256_of(src)
+    if (
+        previous.get('source_sha256') == source_digest
+        and dst.is_file()
+        and previous.get('sha256') == sha256_of(dst)
+    ):
         emit(f'fix: already converted: fixed/{filename}')
-    else:
+        return True
+
+    staged = work / 'converted.ts'
+    converter = ts_fix.Converter()
+    try:
         config.fixed_dir.mkdir(parents=True, exist_ok=True)
-        converter = ts_fix.Converter()
-        try:
-            converter.convert(src, dst)
-        except Exception as error:
-            # ts_fix writes via a `.partial` sibling; do not leave it behind.
-            dst.with_name(dst.name + '.partial').unlink(missing_ok=True)
-            emit(f'fix FAILED: {filename} ({error}) -- the rescued file is unaffected')
-            return False
-        stats = converter.stats
-        emit(
-            f"fix: converted (packets {stats['packets_in']}, "
-            f"added {stats['packets_added']}, sit {stats['sit_sections']})"
-        )
-    digest = sha256_of(dst)
-    size = dst.stat().st_size
-    _record_fixed(
-        config,
-        filename,
-        {
-            'file': f'fixed/{filename}',
-            'bytes': size,
-            'sha256': digest,
-            'at': datetime.now().isoformat(timespec='seconds'),
-            'tool': 'ts_fix (partial TS -> regular TS; NIT/SDT/EIT/TOT from SIT)',
-        },
+        converter.convert(src, staged)
+    except Exception as error:
+        emit(f'fix FAILED: {filename} ({error}) -- the rescued file is unaffected')
+        return False
+    digest = sha256_of(staged)
+    size = staged.stat().st_size
+    sidecar['fixed'] = {
+        'file': f'fixed/{filename}',
+        'bytes': size,
+        'sha256': digest,
+        'source_sha256': source_digest,
+        'at': datetime.now().isoformat(timespec='seconds'),
+        'tool': 'ts_fix (partial TS -> regular TS; NIT/SDT/EIT/TOT from SIT)',
+    }
+    publish_output(
+        work / 'fix', staged, dst,
+        {sidecar_path: json.dumps(sidecar, ensure_ascii=False, indent=2) + '\n'},
+    )
+    stats = converter.stats
+    emit(
+        f"fix: converted (packets {stats['packets_in']}, "
+        f"added {stats['packets_added']}, sit {stats['sit_sections']})"
     )
     emit(f'fix OK: fixed/{filename} ({size} bytes, sha256 {digest})')
     return True
@@ -480,9 +569,15 @@ def fetch_one(
     final = config.out_dir / filename
     partial = config.out_dir / f'.{filename}.partial'
     if final.exists() and not force:
+        try:
+            with output_update(config) as work:
+                entries_for_output(config, filename, content_id)
+                if fix:
+                    convert_fetched(config, filename, work, emit=emit)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+            emit(f'FAILED: {recording["title"]} (output or metadata: {error})')
+            return False
         emit(f'skip (already fetched): {filename}')
-        if fix:
-            convert_fetched(config, filename, emit=emit)
         return True
 
     log_path = config.logs_dir / f'{stamp()}-fetch-{sanitize_id(object_id)}.log'
@@ -498,57 +593,90 @@ def fetch_one(
         '--credentials',
         str(config.credentials),
     ]
-    with log_path.open('w', encoding='utf-8') as log:
-        log.write(f'# fetch started {datetime.now().isoformat(timespec="seconds")}\n')
-        log.write(f'# recording id: {object_id}\n')
-        log.write(f'# title: {recording["title"]}\n')
-        log.write(f'# credentials file (path only): {config.credentials}\n')
-        log.write(f'# credentials file present: {config.credentials.exists()}\n')
-        log.flush()
-        with partial.open('wb') as out:
-            proc = subprocess.run(
-                command,
-                stdout=out,
-                stderr=log,
-                env=child_env(),
-                timeout=timeout if timeout > 0 else None,
-            )
-        size = partial.stat().st_size
-        log.write(f'# fetch ended {datetime.now().isoformat(timespec="seconds")}\n')
-        log.write(f'# pydtcpip exit code: {proc.returncode}\n')
-        log.write(f'# bytes written: {size}\n')
+    if partial.exists() or partial.is_symlink():
+        # Keep the data of an earlier failed transfer instead of truncating it, and move it
+        # aside so a retry is not blocked. The GUI watches the fixed partial path.
+        kept = partial.with_name(f'{partial.name}.{stamp()}')
+        counter = 1
+        while kept.exists() or kept.is_symlink():
+            kept = partial.with_name(f'{partial.name}.{stamp()}-{counter}')
+            counter += 1
+        try:
+            os.rename(partial, kept)
+        except OSError as error:
+            emit(f'FAILED: {recording["title"]} (cannot move the previous partial aside: {error})')
+            return False
+        emit(f'  previous partial data moved to: {kept}')
+    try:
+        out = partial.open('xb')  # Never truncate an existing partial.
+    except OSError as error:
+        emit(f'FAILED: {recording["title"]} (cannot create partial: {error})')
+        return False
 
-    if proc.returncode != 0 or size == 0:
-        emit(f'FAILED: {recording["title"]} (exit {proc.returncode}, {size} bytes)')
+    try:
+        with out, log_path.open('w', encoding='utf-8') as log:
+            log.write(f'# fetch started {datetime.now().isoformat(timespec="seconds")}\n')
+            log.write(f'# recording id: {object_id}\n')
+            log.write(f'# title: {recording["title"]}\n')
+            log.write(f'# credentials file (path only): {config.credentials}\n')
+            log.write(f'# credentials file present: {config.credentials.exists()}\n')
+            log.flush()
+            try:
+                proc = subprocess.run(
+                    command,
+                    stdout=out,
+                    stderr=log,
+                    env=child_env(),
+                    timeout=timeout if timeout > 0 else None,
+                )
+            except subprocess.TimeoutExpired:
+                # subprocess.run kills and waits for its child before raising.
+                log.write(f'# transfer timed out after {timeout:g} seconds\n')
+                raise
+            out.flush()
+            size = partial.stat().st_size
+            log.write(f'# fetch ended {datetime.now().isoformat(timespec="seconds")}\n')
+            log.write(f'# pydtcpip exit code: {proc.returncode}\n')
+            log.write(f'# bytes written: {size}\n')
+    except subprocess.TimeoutExpired:
+        failure = f'transfer timed out after {timeout:g} seconds'
+    except OSError as error:
+        failure = str(error)
+    else:
+        failure = None
+        if proc.returncode != 0:
+            failure = f'exit {proc.returncode}, {size} bytes'
+        elif size < config.min_transfer_bytes:
+            failure = f'{size} bytes, minimum {config.min_transfer_bytes} bytes'
+
+    if failure is not None:
+        emit(f'FAILED: {recording["title"]} ({failure})')
         emit(f'  log: {log_path}')
         emit(f'  partial data kept at: {partial}')
         return False
 
-    os.replace(partial, final)
-    started = recording_start(recording)
-    if started is not None:
+    published = False
+    try:
         # Modification time = the recording's start time (not the download time).
-        try:
-            os.utime(final, (final.stat().st_atime, started.timestamp()))
-        except (OSError, OverflowError, ValueError) as error:
-            emit(f'note: could not set the modification time of {filename}: {error}')
-    digest = sha256_of(final)
-    fetched_at = datetime.now().isoformat(timespec='seconds')
-    sidecar = dict(recording)
-    sidecar['fetched'] = {
-        'at': fetched_at,
-        'file': filename,
-        'bytes': size,
-        'sha256': digest,
-        'tool': 'pydtcpip stream (DTCP-IP, no copy consumed)',
-        'server_location': listing['server']['location'],
-    }
-    (config.out_dir / f'{filename}.json').write_text(
-        json.dumps(sidecar, ensure_ascii=False, indent=2) + '\n', encoding='utf-8'
-    )
-    update_manifest(
-        config,
-        {
+        # Set on the staged file: os.replace in publish_output() keeps it.
+        started = recording_start(recording)
+        if started is not None:
+            try:
+                os.utime(partial, (partial.stat().st_atime, started.timestamp()))
+            except (OSError, OverflowError, ValueError) as error:
+                emit(f'note: could not set the modification time of {filename}: {error}')
+        digest = sha256_of(partial)
+        fetched_at = datetime.now().isoformat(timespec='seconds')
+        sidecar = dict(recording)
+        sidecar['fetched'] = {
+            'at': fetched_at,
+            'file': filename,
+            'bytes': size,
+            'sha256': digest,
+            'tool': 'pydtcpip stream (DTCP-IP, no copy consumed)',
+            'server_location': listing['server']['location'],
+        }
+        entry = {
             'id': content_id,
             'object_id': object_id,
             'title': recording['title'],
@@ -556,11 +684,27 @@ def fetch_one(
             'bytes': size,
             'sha256': digest,
             'fetched_at': fetched_at,
-        },
-    )
+        }
+        with output_update(config) as work:
+            entries = entries_for_output(config, filename, content_id)
+            if final.exists() and not force:
+                raise FileExistsError(f'output appeared during transfer: {filename}')
+            updates = {
+                config.out_dir / f'{filename}.json': json.dumps(sidecar, ensure_ascii=False, indent=2) + '\n',
+                **manifest_updates(config, entries, entry),
+            }
+            publish_output(work / 'fetch', partial, final, updates)
+            published = True
+            if fix:
+                convert_fetched(config, filename, work, source_digest=digest, emit=emit)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        emit(f'FAILED: {recording["title"]} (output or metadata: {error})')
+        if published:
+            emit(f'  raw recording saved at: {final}')
+        else:
+            emit(f'  partial data kept at: {partial}')
+        return False
     emit(f'OK: {filename} ({size} bytes, sha256 {digest})')
-    if fix:
-        convert_fetched(config, filename, emit=emit)
     return True
 
 
@@ -592,6 +736,10 @@ def main() -> int:
     list_parser = sub.add_parser('list', help='List current recordings as JSON (no credentials).')
     add_common_options(list_parser)
 
+    discover_parser = sub.add_parser(
+        'discover', help='List discovered nasne units as JSON (no credentials).')
+    add_common_options(discover_parser)
+
     fetch_parser = sub.add_parser('fetch', help='Fetch one recording by ID.')
     fetch_parser.add_argument('--id', required=True, help='Recording ID from `list`')
     fetch_parser.add_argument('--force', action='store_true', help='Refetch even if already saved')
@@ -619,7 +767,15 @@ def main() -> int:
     )
     add_common_options(all_parser)
 
+    for transfer_parser in (fetch_parser, all_parser):
+        transfer_parser.add_argument(
+            '--min-bytes', type=int, default=MIN_TRANSFER_BYTES,
+            help=f'Minimum accepted transfer size in bytes (default: {MIN_TRANSFER_BYTES})',
+        )
     args = parser.parse_args()
+    min_bytes = getattr(args, 'min_bytes', MIN_TRANSFER_BYTES)
+    if min_bytes < 1:
+        parser.error('--min-bytes must be positive')
     config = resolve_config(
         credentials=args.credentials,
         data_dir=args.data_dir,
@@ -627,7 +783,12 @@ def main() -> int:
         logs_dir=args.logs_dir,
         pydtcpip_home=args.pydtcpip_home,
         host=args.host,
+        min_transfer_bytes=min_bytes,
     )
+
+    if args.command == 'discover':
+        print(json.dumps(discover_servers(config), ensure_ascii=False, indent=2))
+        return 0
 
     if args.command == 'list':
         listing = run_listing(config)

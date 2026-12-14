@@ -1,0 +1,16 @@
+{
+    ".url": {
+        "@@APP_ID@@": {
+            "title": "@@DISPLAY_NAME@@",
+            "desc": "nasne の録画を DTCP-IP 経由で共有フォルダへ救出します",
+            "icon": "images/@@PACKAGE@@-{0}.png",
+            "type": "url",
+            "protocol": "http",
+            "port": "@@PORT@@",
+            "url": "/",
+            "allUsers": true,
+            "grantPrivilege": "all",
+            "advanceGrantPrivilege": true
+        }
+    }
+}

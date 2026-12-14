@@ -1,0 +1,758 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>nasne 録画吸い出し機</title>
+<style>
+  :root {
+    --bg: #eef1f5; --card: #ffffff; --ink: #1c2733; --muted: #5b6b7a;
+    --line: #d7dee6; --accent: #1668b4; --accent-dark: #0f4f87;
+    --ok: #177245; --ok-bg: #e3f4ea; --err: #b3261e; --err-bg: #fdecea;
+    --warn-bg: #fff4e0; --warn-line: #e0b060;
+    --header: #14304d; --header-ink: #ffffff;
+  }
+  * { box-sizing: border-box; }
+  body {
+    font-family: "Hiragino Kaku Gothic ProN", "Yu Gothic UI", Meiryo,
+                 "Noto Sans JP", sans-serif;
+    margin: 0; background: var(--bg); color: var(--ink);
+    line-height: 1.55;
+  }
+  header {
+    background: var(--header); color: var(--header-ink);
+    padding: .9em 1.2em; display: flex; align-items: baseline;
+    gap: .8em; flex-wrap: wrap;
+  }
+  header h1 { font-size: 1.25em; margin: 0; font-weight: 700; }
+  header .version { color: #b9cbdd; font-size: .85em; }
+  header .spacer { margin-left: auto; }
+  main { max-width: 1020px; margin: 1.2em auto 3em; padding: 0 1em; }
+  section.card {
+    background: var(--card); border: 1px solid var(--line);
+    border-radius: 10px; padding: 1em 1.2em 1.2em; margin-bottom: 1.1em;
+    box-shadow: 0 1px 3px rgba(20, 48, 77, .07);
+  }
+  section.card > h2 {
+    font-size: 1.05em; margin: 0 0 .7em; padding-bottom: .45em;
+    border-bottom: 2px solid var(--accent); display: inline-block;
+  }
+  .row { display: flex; gap: .6em; align-items: center; flex-wrap: wrap;
+         margin: .6em 0; }
+  .note { color: var(--muted); font-size: .88em; }
+  .err { color: var(--err); white-space: pre-wrap; }
+  .ok { color: var(--ok); }
+  .warn { background: var(--warn-bg); border: 1px solid var(--warn-line);
+          border-radius: 8px; padding: .6em .9em; }
+  code { background: #edf2f7; border: 1px solid var(--line);
+         border-radius: 4px; padding: .05em .35em; font-size: .92em;
+         word-break: break-all; }
+  button {
+    font: inherit; font-size: .92em; padding: .42em 1.05em;
+    border: 1px solid #b9c6d4; border-radius: 7px; background: #f4f7fa;
+    color: var(--ink); cursor: pointer;
+  }
+  button:hover { background: #e7eef5; }
+  button.primary {
+    background: var(--accent); border-color: var(--accent-dark);
+    color: #fff; font-weight: 600;
+  }
+  button.primary:hover { background: var(--accent-dark); }
+  button.danger { color: var(--err); border-color: #e3b3b0; }
+  button.danger:hover { background: var(--err-bg); }
+  button.small { padding: .22em .7em; font-size: .85em; }
+  input[type=text], input[type=password], input[type=number] {
+    font: inherit; padding: .42em .55em; border: 1px solid #b9c6d4;
+    border-radius: 7px; background: #fff;
+  }
+  input:focus, textarea:focus {
+    outline: 2px solid rgba(22, 104, 180, .45); outline-offset: 0;
+    border-color: var(--accent);
+  }
+  textarea {
+    width: 100%; font-family: ui-monospace, Menlo, Consolas, monospace;
+    font-size: .8em; padding: .5em; border: 1px solid #b9c6d4;
+    border-radius: 7px; margin-top: .25em;
+  }
+  label.field { display: block; margin: .7em 0; font-size: .92em;
+                font-weight: 600; }
+  .table-wrap { overflow-x: auto; border: 1px solid var(--line);
+                border-radius: 8px; }
+  .table-wrap.scrollable { max-height: 420px; overflow-y: auto; }
+  .table-wrap.scrollable thead th {
+    position: sticky; top: 0; z-index: 1;
+    box-shadow: inset 0 -1px 0 var(--line);
+  }
+  table { border-collapse: collapse; width: 100%; font-size: .9em; }
+  th, td { padding: .5em .65em; text-align: left; vertical-align: top;
+           border-bottom: 1px solid var(--line); }
+  thead th { background: #eaf0f6; font-weight: 700; white-space: nowrap; }
+  tbody tr:nth-child(even) { background: #f7fafc; }
+  tbody tr:last-child td { border-bottom: none; }
+  .badge {
+    display: inline-block; padding: .08em .65em; border-radius: 999px;
+    font-size: .82em; font-weight: 700; white-space: nowrap;
+    background: #e7edf3; color: var(--muted);
+  }
+  .badge.running { background: #dbeafe; color: var(--accent-dark); }
+  .badge.done { background: var(--ok-bg); color: var(--ok); }
+  .badge.failed, .badge.corrupt { background: var(--err-bg); color: var(--err); }
+  .badge.queued { background: var(--warn-bg); color: #8a5a00; }
+  .pill {
+    display: inline-flex; align-items: center; gap: .45em;
+    padding: .3em .85em; border-radius: 999px; font-size: .88em;
+    font-weight: 600; background: #e7edf3;
+  }
+  .pill .dot { width: .6em; height: .6em; border-radius: 50%;
+               background: var(--muted); }
+  .pill.ok { background: var(--ok-bg); color: var(--ok); }
+  .pill.ok .dot { background: var(--ok); }
+  .pill.ng { background: var(--err-bg); color: var(--err); }
+  .pill.ng .dot { background: var(--err); }
+  .bar { background: #e7edf3; border-radius: 999px; height: 1.15em;
+         min-width: 140px; position: relative; overflow: hidden; }
+  .bar > div { background: var(--accent); height: 100%;
+               transition: width .4s ease; }
+  .bar span { position: absolute; left: .55em; top: 0; font-size: .78em;
+              line-height: 1.5em; color: #10283f; font-weight: 600; }
+  .file-import {
+    border: 1.5px dashed #a9bfd3; border-radius: 10px;
+    background: #f4f8fc; padding: .9em 1em; margin: .8em 0;
+  }
+  .file-import p { margin: 0 0 .6em; }
+  #auth-box {
+    max-width: 420px; margin: 6vh auto; background: var(--card);
+    border: 1px solid var(--line); border-radius: 12px;
+    padding: 1.8em 1.8em 1.4em; box-shadow: 0 4px 18px rgba(20,48,77,.12);
+  }
+  #auth-box h1 { font-size: 1.3em; margin: 0 0 .4em; }
+  #auth-box input[type=password] { width: 100%; }
+  #auth-box button { width: 100%; padding: .6em; }
+  .hidden { display: none !important; }
+  pre.log-view {
+    background: #10283f; color: #d7e6f5; border-radius: 8px;
+    padding: .8em 1em; font-family: ui-monospace, Menlo, Consolas,
+    monospace; font-size: .78em; line-height: 1.5; max-height: 320px;
+    overflow: auto; white-space: pre-wrap; word-break: break-all;
+    margin: .6em 0 0;
+  }
+  dl.debug { display: grid; grid-template-columns: auto 1fr;
+             gap: .25em 1em; font-size: .9em; margin: .6em 0 0; }
+  dl.debug dt { font-weight: 700; color: var(--muted); }
+  dl.debug dd { margin: 0; word-break: break-all; }
+  @media (max-width: 640px) {
+    main { padding: 0 .6em; }
+    section.card { padding: .9em .8em 1em; }
+  }
+</style>
+</head>
+<body>
+
+<div id="auth-box" class="hidden">
+  <h1>nasne 録画吸い出し機</h1>
+  <p id="auth-message" class="note"></p>
+  <div class="row"><input type="password" id="auth-password" placeholder="パスワード" autocomplete="current-password"></div>
+  <div class="row"><button id="auth-submit" class="primary">ログイン</button></div>
+  <p id="auth-error" class="err"></p>
+</div>
+
+<div id="main" class="hidden">
+  <header>
+    <h1>nasne 録画吸い出し機</h1>
+    <span class="version" id="version"></span>
+    <span class="spacer"></span>
+    <button id="logout">ログアウト</button>
+  </header>
+  <main>
+    <section class="card">
+      <div class="row" style="margin:0">
+        <span id="engine-status"></span>
+      </div>
+      <div id="share-help" class="warn hidden" style="margin-top:.6em"></div>
+      <div id="var-help" class="warn hidden" style="margin-top:.6em"></div>
+      <p id="global-error" class="err" style="margin:.5em 0 0"></p>
+    </section>
+
+    <section class="card">
+      <h2>録画一覧</h2>
+      <div class="row">
+        <label>nasne アドレス (空欄で自動発見)
+          <input type="text" id="nasne-host" size="24" placeholder="192.168.x.x">
+        </label>
+        <button id="list-fetch" class="primary">一覧を取得</button>
+        <button id="discover">nasne を探す</button>
+        <span id="list-info" class="note"></span>
+      </div>
+      <div class="row hidden" id="server-row">
+        <label>対象 nasne
+          <select id="nasne-select"></select>
+        </label>
+        <span class="note">複数台見つかりました。救出元を選んでください。</span>
+      </div>
+      <div class="row">
+        <label><input type="checkbox" id="opt-fix"> 番組情報を読める TS に変換する (fixed/ へ)</label>
+        <label><input type="checkbox" id="opt-force"> 取得済みでも再取得する</label>
+        <button id="enqueue" class="primary">選択した録画をキューに追加</button>
+      </div>
+      <div class="table-wrap scrollable">
+      <table id="recordings"><thead><tr>
+        <th><input type="checkbox" id="check-all"></th><th>タイトル</th><th>日時</th>
+        <th>チャンネル</th><th>サイズ</th><th>残コピー</th>
+      </tr></thead><tbody></tbody></table>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>キュー</h2>
+      <div class="table-wrap">
+      <table id="jobs"><thead><tr>
+        <th>状態</th><th>タイトル</th><th>進捗</th><th>詳細</th><th>操作</th>
+      </tr></thead><tbody></tbody></table>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>資格情報</h2>
+      <p id="cred-status" class="note"></p>
+      <div class="file-import">
+        <p><strong>credentials.env ファイルから登録</strong>
+          <span class="note">(torne mobile HB と同じ取り込み方式。
+          ファイルを選ぶだけで登録できます)</span></p>
+        <div class="row" style="margin:0">
+          <input type="file" id="cred-file" accept=".env,text/plain">
+          <button id="cred-file-import" class="primary">ファイルを読み込む</button>
+          <span id="cred-file-result"></span>
+        </div>
+      </div>
+      <div class="row">
+        <button id="cred-delete" class="danger">削除する</button>
+        <span id="cred-result"></span>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>設定</h2>
+      <div class="row">
+        <label>保存先共有フォルダ名 <input type="text" id="set-share-name" size="16"></label>
+        <label>同時実行数 <input type="number" id="set-concurrency" min="1" max="4" size="3"></label>
+        <label>転送タイムアウト秒 (0=無制限) <input type="number" id="set-timeout" min="0" size="7"></label>
+        <label><input type="checkbox" id="set-fix-default"> 変換を既定でオン</label>
+        <label><input type="checkbox" id="set-debug-mode"> デバッグモード</label>
+        <button id="settings-save" class="primary">保存</button>
+        <span id="settings-result"></span>
+      </div>
+      <p class="note">保存先共有フォルダ名は通常インストール時に選んだものが入っています。
+         変更した場合は、その共有フォルダへのパッケージ用ユーザーの読み書き権限も
+         DSM 側で確認してください。ポート変更は設定ファイル <code>var/config.json</code>
+         の編集とパッケージ再起動が必要です。</p>
+      <div id="debug-panel" class="hidden">
+        <h2 style="margin-top:1.2em">デバッグ情報</h2>
+        <dl class="debug" id="debug-list"></dl>
+      </div>
+      <h2 style="margin-top:1.2em">パスワード変更</h2>
+      <div class="row">
+        <input type="password" id="pw-current" placeholder="現在のパスワード" autocomplete="current-password">
+        <input type="password" id="pw-new" placeholder="新しいパスワード (8文字以上)" autocomplete="new-password">
+        <button id="pw-change">変更</button>
+        <span id="pw-result"></span>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>ログ</h2>
+      <div class="row" style="margin:0">
+        <button id="log-refresh" class="small">更新</button>
+        <span class="note" id="log-file"></span>
+      </div>
+      <pre class="log-view" id="log-view">(読み込み中)</pre>
+    </section>
+  </main>
+</div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+let recordings = [];
+let currentServer = null;
+let discoveredServers = [];
+
+function serverLabel(s) {
+  const name = s.friendly_name || s.name || s.model_name || "nasne";
+  return name + (s.host ? " (" + s.host + ")" : "");
+}
+function renderServers(servers, current) {
+  discoveredServers = servers || [];
+  currentServer = current || null;
+  const row = $("server-row"), sel = $("nasne-select");
+  if (discoveredServers.length < 2) { row.classList.add("hidden"); return; }
+  sel.innerHTML = discoveredServers.map((s, i) =>
+    "<option value='" + i + "'>" + esc(serverLabel(s)) + "</option>").join("");
+  const idx = discoveredServers.findIndex((s) =>
+    currentServer && s.host && s.host === currentServer.host);
+  if (idx >= 0) sel.value = String(idx);
+  row.classList.remove("hidden");
+}
+$("nasne-select").onchange = async () => {
+  const s = discoveredServers[Number($("nasne-select").value)];
+  if (!s) return;
+  $("nasne-host").value = s.host || "";
+  $("list-fetch").click();
+};
+$("discover").onclick = async () => {
+  $("list-info").textContent = "探索中…";
+  try {
+    const data = await api("GET", "/api/servers");
+    renderServers(data.servers || [], currentServer);
+    $("list-info").textContent =
+      (data.servers || []).length + " 台見つかりました";
+    if ((data.servers || []).length === 1) {
+      $("nasne-host").value = data.servers[0].host || "";
+    }
+  } catch (e) {
+    $("list-info").textContent = "";
+    $("global-error").textContent = "nasne の探索に失敗: " + e.message;
+  }
+};
+let authConfigured = true;
+
+async function api(method, path, body) {
+  const opts = { method, headers: { "X-Requested-With": "nasne-rescue" } };
+  if (body !== undefined) {
+    opts.headers["Content-Type"] = "application/json";
+    opts.body = JSON.stringify(body);
+  }
+  const res = await fetch(path, opts);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+  return data;
+}
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g,
+  (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+function fmtBytes(n) {
+  if (n == null) return "-";
+  if (n >= 1e9) return (n / 1e9).toFixed(2) + " GB";
+  if (n >= 1e6) return (n / 1e6).toFixed(1) + " MB";
+  return n + " B";
+}
+function fmtSpeed(bps) {
+  if (!bps || bps <= 0) return null;
+  const mbps = bps / 1e6;
+  return (mbps >= 10 ? mbps.toFixed(1) : mbps.toFixed(2)) + " MB/s";
+}
+function fmtClock(date) {
+  const pad = (n) => String(n).padStart(2, "0");
+  const hm = pad(date.getHours()) + ":" + pad(date.getMinutes());
+  const now = new Date();
+  const sameDay = date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() && date.getDate() === now.getDate();
+  return sameDay ? hm
+    : (date.getMonth() + 1) + "/" + date.getDate() + " " + hm;
+}
+function fmtDuration(sec) {
+  if (sec < 90) return "約" + Math.max(1, Math.round(sec)) + "秒";
+  if (sec < 5400) return "約" + Math.round(sec / 60) + "分";
+  const h = Math.floor(sec / 3600), m = Math.round((sec % 3600) / 60);
+  return "約" + h + "時間" + (m ? m + "分" : "");
+}
+// Estimate finish times for running jobs and start/finish times for
+// queued jobs. Returns a Map of job id -> {start, finish} (Date).
+// No estimate while a running job's speed is still unstable (first
+// seconds after start, or no speed sample yet).
+function predictJobs(jobs) {
+  const now = Date.now();
+  const preds = new Map();
+  const running = jobs.filter((j) => j.status === "running");
+  // Reference speed for queued jobs: current running speed if any,
+  // else the actual average speed of the most recent finished job.
+  let refSpeed = null;
+  const speeds = running.map((j) => (j.progress || {}).speed_bps)
+    .filter((v) => v > 0);
+  if (speeds.length)
+    refSpeed = speeds.reduce((a, b) => a + b, 0) / speeds.length;
+  if (!refSpeed) {
+    const done = jobs.filter((j) => j.status === "done" &&
+      j.started_at && j.finished_at &&
+      (j.progress || {}).bytes_total > 0)
+      .sort((a, b) => (a.finished_at < b.finished_at ? 1 : -1))[0];
+    if (done) {
+      const sec = (Date.parse(done.finished_at) -
+                   Date.parse(done.started_at)) / 1000;
+      if (sec > 0) refSpeed = done.progress.bytes_total / sec;
+    }
+  }
+  const concurrency = Math.max(1,
+    Number(document.getElementById("set-concurrency").value) || 1);
+  const slots = [];  // epoch ms when each slot becomes free
+  for (const j of running) {
+    const p = j.progress || {};
+    const started = j.started_at ? Date.parse(j.started_at) : null;
+    const stable = p.speed_bps > 0 && p.bytes_total > 0 &&
+      p.bytes_done > 0 && started && now - started >= 10000;
+    if (stable) {
+      const remainSec = Math.max(0,
+        (p.bytes_total - p.bytes_done) / p.speed_bps);
+      const finish = now + remainSec * 1000;
+      preds.set(j.id, { finish: new Date(finish), remainSec });
+      slots.push(finish);
+    } else {
+      slots.push(null);  // unknown; blocks queued prediction
+    }
+  }
+  while (slots.length < concurrency) slots.push(now);
+  for (const j of jobs.filter((j) => j.status === "queued")) {
+    const total = (j.progress || {}).bytes_total;
+    if (!refSpeed || !total || slots.includes(null)) continue;
+    slots.sort((a, b) => a - b);
+    const start = Math.max(now, slots[0]);
+    const finish = start + (total / refSpeed) * 1000;
+    preds.set(j.id, { start: new Date(start), finish: new Date(finish) });
+    slots[0] = finish;
+  }
+  return preds;
+}
+
+async function refreshStatus() {
+  const st = await api("GET", "/api/status");
+  authConfigured = st.auth_configured;
+  if (!st.authenticated) {
+    $("main").classList.add("hidden");
+    $("auth-box").classList.remove("hidden");
+    $("auth-message").textContent = authConfigured
+      ? "パスワードを入力してください。"
+      : "初回セットアップ: 管理パスワード (8文字以上) を設定してください。設定後はこの画面は表示されません。";
+    $("auth-submit").textContent = authConfigured ? "ログイン" : "パスワードを設定";
+    return false;
+  }
+  $("auth-box").classList.add("hidden");
+  $("main").classList.remove("hidden");
+  $("version").textContent = "v" + st.version;
+  const help = $("share-help");
+  if (!st.share_writable) {
+    const user = st.run_user || st.package_user || "sc-nasne-rescue";
+    const folder = st.share_name || "(保存先共有フォルダ)";
+    help.innerHTML =
+      "<strong>保存先に書き込めません。</strong> " +
+      "既存の共有フォルダを選んだ場合、パッケージ用ユーザーへの" +
+      "権限付与が自動では効かないことがあります。DSM で手動で" +
+      "付与してください:<br>" +
+      "コントロールパネル → 共有フォルダ → 「" + esc(folder) + "」→ 編集 → " +
+      "権限タブ → 左上のドロップダウンで「システム内部ユーザー」を選択 → " +
+      "<code>" + esc(user) + "</code> に「読み取り/書き込み」を付与 → 保存。<br>" +
+      '<span class="note">付与後はこのページを再読み込みしてください' +
+      " (パッケージの再起動は不要です)。一覧取得と nasne 自動発見は" +
+      "保存先権限なしでも動作します。救出の実行には書き込み権限が必要です。</span>";
+    help.classList.remove("hidden");
+  } else {
+    help.classList.add("hidden");
+  }
+  $("engine-status").innerHTML = st.engine.ready
+    ? '<span class="pill ok"><span class="dot"></span>救出エンジン: 準備完了</span>'
+    : '<span class="pill ng"><span class="dot"></span>救出エンジン: 未同梱 (' +
+      esc(st.engine.missing.join(", ")) + ')</span>';
+  renderVarHelp(st.var);
+  renderCredStatus(st.credentials);
+  $("nasne-host").value = st.settings.nasne_host || "";
+  $("set-share-name").value = st.settings.share_name || "";
+  $("set-concurrency").value = st.settings.concurrency;
+  $("set-timeout").value = st.settings.timeout_sec;
+  $("set-fix-default").checked = !!st.settings.fix_default;
+  $("set-debug-mode").checked = !!st.settings.debug_mode;
+  renderDebug(st);
+  $("opt-fix").checked = !!st.settings.fix_default;
+  return true;
+}
+
+function renderDebug(st) {
+  const panel = $("debug-panel");
+  if (!st.settings.debug_mode) { panel.classList.add("hidden"); return; }
+  const c = st.credentials || {};
+  const rows = [
+    ["バージョン", "v" + st.version],
+    ["保存先共有フォルダ", st.share_name || "(未設定)"],
+    ["保存先パス", st.share_dir || ""],
+    ["保存先実体パス", st.share_realpath || ""],
+    ["保存先の状態", st.share_writable ? "書き込み可"
+      : (st.share_exists ? "書き込めません" : "見つかりません")],
+    ["実行ユーザー", st.run_user || ""],
+    ["パッケージ用ユーザー", st.package_user || ""],
+    ["資格情報", c.unreadable ? "登録済みだが読み取り不可"
+      : (c.present ? "登録済み" : "未登録")],
+    ["証明書の桁数", c.certificate_len ?? "-"],
+    ["秘密鍵の桁数", c.private_key_len ?? "-"],
+    ["資格情報の登録日時", c.registered_at || "-"],
+    ["救出エンジン", st.engine.ready ? "準備完了"
+      : "未同梱 (" + (st.engine.missing || []).join(", ") + ")"],
+    ["ジョブ件数", Object.entries(st.job_counts || {})
+      .map(([k, v]) => k + ": " + v).join(" / ") || "なし"],
+  ];
+  $("debug-list").innerHTML = rows.map(([k, v]) =>
+    "<dt>" + esc(k) + "</dt><dd>" + esc(v) + "</dd>").join("");
+  panel.classList.remove("hidden");
+}
+
+async function refreshLog() {
+  try {
+    const data = await api("GET", "/api/log");
+    $("log-file").textContent = data.file || "";
+    const view = $("log-view");
+    const atBottom = view.scrollTop + view.clientHeight >=
+      view.scrollHeight - 8;
+    view.textContent = (data.lines || []).join("\n") || "(ログは空です)";
+    if (atBottom) view.scrollTop = view.scrollHeight;
+  } catch (e) { /* log view is best-effort */ }
+}
+$("log-refresh").onclick = refreshLog;
+
+function renderVarHelp(v) {
+  const box = $("var-help");
+  if (!v || (!v.unreadable.length && !v.preserved.length &&
+             v.var_writable !== false)) {
+    box.classList.add("hidden");
+    return;
+  }
+  let html = "";
+  if (v.unreadable.length) {
+    html += "<strong>旧バージョンの設定ファイルが読み取れません。</strong> " +
+      "パッケージの実行ユーザーが変わったため、次のファイルは現在の" +
+      "ユーザーでは読めません: " +
+      v.unreadable.map((i) => esc(i.label)).join("、") + "。<br>" +
+      "再登録で復旧できます: 資格情報は credentials.env ファイルから" +
+      "再登録、パスワードは再設定、保存先共有フォルダ名は設定欄で" +
+      "再入力してください。旧ファイルは削除されず、再登録時に " +
+      "<code>*.unreadable-*</code> として退避保存されます。";
+  }
+  if (v.chown_command) {
+    html += (html ? "<br>" : "") +
+      "所有者を直すと設定・資格情報をそのまま引き継げます。" +
+      "NAS に SSH して次を実行し、パッケージを再起動してください" +
+      "(var は symlink のため実体パスを指定します):<br>" +
+      "<code>" + esc(v.chown_command) + "</code><br>" +
+      "<code>sudo synopkg restart nasne-rescue</code>";
+  }
+  if (v.preserved.length) {
+    html += (html ? "<br>" : "") +
+      '<span class="note">退避保存済みの旧ファイル: ' +
+      v.preserved.map(esc).join("、") + "</span>";
+  }
+  box.innerHTML = html;
+  box.classList.remove("hidden");
+}
+
+function renderCredStatus(c) {
+  if (c.unreadable) {
+    $("cred-status").innerHTML =
+      '<span class="err">登録済みの資格情報が読み取れません ' +
+      "(実行ユーザーの変更)。credentials.env から再登録してください。" +
+      "旧ファイルは退避保存され、削除されません。</span>";
+    return;
+  }
+  $("cred-status").textContent = c.present
+    ? "登録済み"
+    : "未登録です。救出を実行するには登録が必要です (一覧取得は不要)。";
+}
+
+$("auth-submit").onclick = async () => {
+  $("auth-error").textContent = "";
+  try {
+    await api("POST", authConfigured ? "/api/login" : "/api/setup",
+              { password: $("auth-password").value });
+    $("auth-password").value = "";
+    if (await refreshStatus()) { loadCachedListing(); refreshJobs(); refreshLog(); }
+  } catch (e) { $("auth-error").textContent = e.message; }
+};
+$("auth-password").onkeydown = (e) => { if (e.key === "Enter") $("auth-submit").click(); };
+$("logout").onclick = async () => { await api("POST", "/api/logout", {}); refreshStatus(); };
+
+$("cred-file-import").onclick = async () => {
+  const input = $("cred-file");
+  const file = input.files && input.files[0];
+  $("cred-file-result").textContent = "";
+  if (!file) { alert("credentials.env ファイルを選択してください"); return; }
+  try {
+    const res = await fetch("/api/credentials/file", {
+      method: "POST",
+      headers: { "X-Requested-With": "nasne-rescue",
+                 "X-Filename": encodeURIComponent(file.name),
+                 "Content-Type": "text/plain" },
+      body: await file.arrayBuffer(),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+    input.value = "";
+    renderCredStatus(data);
+    $("cred-file-result").innerHTML =
+      '<span class="ok">ファイルから登録しました</span>';
+  } catch (e) {
+    $("cred-file-result").innerHTML =
+      '<span class="err">' + esc(e.message) + "</span>";
+  }
+};
+$("cred-delete").onclick = async () => {
+  if (!confirm("資格情報を削除しますか?")) return;
+  renderCredStatus(await api("DELETE", "/api/credentials"));
+};
+
+function renderRecordings(listing) {
+  recordings = listing.recordings || [];
+  const server = listing.server || {};
+  renderServers(listing.servers || (server.host ? [server] : []), server);
+  $("list-info").textContent =
+    ((server.friendly_name || server.name) ?
+      (server.friendly_name || server.name) + " / " : "") +
+    recordings.length + " 件" +
+    (listing._fetched_at ? " (" + listing._fetched_at + " 取得)" : "");
+  const tbody = $("recordings").querySelector("tbody");
+  tbody.innerHTML = recordings.map((r, i) => {
+    const size = Math.max(0, ...(r.resources || []).map(
+      (x) => x.cleartext_size || x.size || 0)) || null;
+    const copies = r.remaining_copy_count ? r.remaining_copy_count.value : null;
+    return "<tr><td><input type='checkbox' class='rec-check' data-i='" + i + "'></td>" +
+      "<td>" + esc(r.title) + "</td><td>" + esc(r.date || "") + "</td>" +
+      "<td>" + esc(r.channel_name || "") + "</td><td>" + fmtBytes(size) + "</td>" +
+      "<td>" + esc(copies ?? "-") + "</td></tr>";
+  }).join("");
+}
+async function loadCachedListing() {
+  try { renderRecordings(await api("GET", "/api/recordings?cached=1")); }
+  catch (e) { /* no cache yet */ }
+}
+$("list-fetch").onclick = async () => {
+  $("list-info").textContent = "取得中…";
+  $("global-error").textContent = "";
+  try {
+    const host = $("nasne-host").value.trim();
+    renderRecordings(await api("GET",
+      "/api/recordings" + (host ? "?host=" + encodeURIComponent(host) : "")));
+    // Remember the host for workers.
+    await api("POST", "/api/settings", { nasne_host: host });
+  } catch (e) {
+    $("list-info").textContent = "";
+    $("global-error").textContent = "一覧取得に失敗: " + e.message;
+  }
+};
+$("check-all").onchange = (e) => {
+  document.querySelectorAll(".rec-check").forEach((c) => { c.checked = e.target.checked; });
+};
+$("enqueue").onclick = async () => {
+  const selected = [...document.querySelectorAll(".rec-check:checked")]
+    .map((c) => recordings[Number(c.dataset.i)]);
+  if (!selected.length) { alert("録画を選択してください"); return; }
+  try {
+    const res = await api("POST", "/api/jobs", {
+      recordings: selected,
+      fix: $("opt-fix").checked,
+      force: $("opt-force").checked,
+      host: $("nasne-host").value.trim() ||
+        (currentServer && currentServer.host) || "",
+      server: currentServer,
+    });
+    $("global-error").textContent = "";
+    alert(res.created.length + " 件をキューに追加しました");
+    refreshJobs();
+  } catch (e) { $("global-error").textContent = e.message; }
+};
+
+const STATUS_LABEL = { queued: "待機中", running: "実行中", done: "完了",
+                       failed: "失敗", cancelled: "キャンセル", corrupt: "破損" };
+async function refreshJobs() {
+  let data;
+  try { data = await api("GET", "/api/jobs"); } catch (e) { return; }
+  const tbody = $("jobs").querySelector("tbody");
+  const preds = predictJobs(data.jobs);
+  tbody.innerHTML = data.jobs.slice().reverse().map((j) => {
+    const p = j.progress || {};
+    const pred = preds.get(j.id);
+    let progress = "";
+    if (j.status === "running") {
+      const pct = p.percent != null ? p.percent : 0;
+      const speed = fmtSpeed(p.speed_bps);
+      progress = "<div class='bar'><div style='width:" + pct + "%'></div><span>" +
+        (p.percent != null ? p.percent + "%" : fmtBytes(p.bytes_done)) +
+        (speed ? " / " + speed : "") + "</span></div>" +
+        "<span class='note'>" + fmtBytes(p.bytes_done) + " / " +
+        fmtBytes(p.bytes_total) +
+        (pred ? "<br>終了予測 " + fmtClock(pred.finish) +
+          " (残り" + fmtDuration(pred.remainSec) + ")" : "") + "</span>";
+    } else if (j.status === "done") {
+      progress = "<span class='note'>" + fmtBytes(p.bytes_total) + "</span>";
+    } else if (j.status === "queued" && pred) {
+      progress = "<span class='note'>" +
+        (pred.start.getTime() > Date.now() + 60000
+          ? "開始予測 " + fmtClock(pred.start) + "<br>" : "") +
+        "終了予測 " + fmtClock(pred.finish) + "</span>";
+    }
+    let detail = "<span class='note'>変換: " +
+      ((j.options && j.options.fix) ? "有効 (fixed/ へ)" : "なし") +
+      "</span>";
+    if (j.result && j.result.file) detail += "<br>" + esc(j.result.file) +
+      (j.result.skipped ? " (取得済みスキップ)" : "");
+    if (j.error) detail += "<br><span class='err'>" + esc(j.error) + "</span>";
+    if (j.status === "running" && j.log_tail && j.log_tail.length)
+      detail += "<br><span class='note'>" + esc(j.log_tail[j.log_tail.length - 1]) + "</span>";
+    let actions = "";
+    if (j.status === "running")
+      actions = "<button class='small danger' data-cancel='" + j.id + "'>キャンセル</button>";
+    else {
+      if (j.status === "failed" || j.status === "cancelled")
+        actions += "<button class='small' data-retry='" + j.id + "'>再実行</button> ";
+      actions += "<button class='small danger' data-delete='" + j.id + "'>削除</button>";
+    }
+    return "<tr><td><span class='badge " + esc(j.status) + "'>" +
+      esc(STATUS_LABEL[j.status] || j.status) + "</span></td>" +
+      "<td>" + esc(j.recording ? j.recording.title : "") +
+      "<br><span class='note'>" + esc(j.created_at || "") +
+      ((j.server && (j.server.friendly_name || j.server.name)) || j.host ?
+        " / " + esc((j.server &&
+          (j.server.friendly_name || j.server.name)) || j.host) : "") +
+      "</span></td>" +
+      "<td>" + progress + "</td><td>" + detail + "</td><td>" + actions + "</td></tr>";
+  }).join("") || "<tr><td colspan='5' class='note'>ジョブはありません</td></tr>";
+  tbody.querySelectorAll("[data-delete]").forEach((b) => b.onclick = async () => {
+    await api("DELETE", "/api/jobs/" + b.dataset.delete); refreshJobs();
+  });
+  tbody.querySelectorAll("[data-cancel]").forEach((b) => b.onclick = async () => {
+    if (confirm("実行中のジョブをキャンセルしますか?")) {
+      await api("DELETE", "/api/jobs/" + b.dataset.cancel); refreshJobs();
+    }
+  });
+  tbody.querySelectorAll("[data-retry]").forEach((b) => b.onclick = async () => {
+    await api("POST", "/api/jobs/" + b.dataset.retry + "/retry", {}); refreshJobs();
+  });
+}
+
+$("settings-save").onclick = async () => {
+  try {
+    await api("POST", "/api/settings", {
+      share_name: $("set-share-name").value.trim(),
+      concurrency: Number($("set-concurrency").value),
+      timeout_sec: Number($("set-timeout").value),
+      fix_default: $("set-fix-default").checked,
+      debug_mode: $("set-debug-mode").checked,
+      nasne_host: $("nasne-host").value.trim(),
+    });
+    $("settings-result").innerHTML = '<span class="ok">保存しました</span>';
+    refreshStatus();
+  } catch (e) {
+    $("settings-result").innerHTML = '<span class="err">' + esc(e.message) + "</span>";
+  }
+};
+$("pw-change").onclick = async () => {
+  try {
+    await api("POST", "/api/password", {
+      current: $("pw-current").value, new: $("pw-new").value });
+    $("pw-current").value = ""; $("pw-new").value = "";
+    $("pw-result").innerHTML = '<span class="ok">変更しました</span>';
+  } catch (e) {
+    $("pw-result").innerHTML = '<span class="err">' + esc(e.message) + "</span>";
+  }
+};
+
+(async () => {
+  if (await refreshStatus()) { loadCachedListing(); refreshJobs(); refreshLog(); }
+  setInterval(() => {
+    if (!$("main").classList.contains("hidden")) { refreshJobs(); refreshLog(); }
+  }, 3000);
+})();
+</script>
+</body>
+</html>
