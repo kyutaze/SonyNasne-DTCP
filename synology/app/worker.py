@@ -52,6 +52,7 @@ class Worker(object):
         self._speed_ema = None
         self._last_bytes = 0
         self._last_bytes_at = None
+        self._started_monotonic = None
 
     # ------------------------------------------------------------ command
 
@@ -169,7 +170,18 @@ class Worker(object):
         self.job["status"] = "running"
         self.job["started_at"] = now_iso()
         self.job["attempts"] = int(self.job.get("attempts") or 0) + 1
+        self._started_monotonic = time.monotonic()
         self.write_job(force=True)
+        host = (self.job.get("host")
+                or self.settings.get("nasne_host") or "").strip()
+        queue_lib.append_event_log(
+            self.layout,
+            "ジョブ開始: %s 試行=%d サイズ=%s%s" % (
+                queue_lib.job_label(self.job), self.job["attempts"],
+                queue_lib.format_bytes(
+                    (self.job.get("progress") or {}).get("bytes_total")),
+                "" if self.job.get("host") or not host
+                else " nasne=%s (設定)" % host))
 
         command, env = self.build_command()
         log_path = self.layout.logs_dir / ("job-%s.log" % self.job["id"])
@@ -254,6 +266,33 @@ class Worker(object):
         # the manager's startup recovery moves it by status.
         update_job(self.layout, "running", self.job)
         queue_lib.move_job(self.layout, self.job["id"], "running", dest)
+        elapsed = (time.monotonic() - self._started_monotonic
+                   if self._started_monotonic is not None else None)
+        label = queue_lib.job_label(self.job)
+        if self.job["status"] == "done":
+            result = self.job.get("result") or {}
+            size = result.get("bytes") or (
+                self.job.get("progress") or {}).get("bytes_total")
+            speed = ""
+            if size and elapsed and elapsed > 0:
+                speed = " 平均=%.1f MB/s" % (size / elapsed / 1048576.0)
+            queue_lib.append_event_log(
+                self.layout,
+                "ジョブ完了: %s サイズ=%s 所要=%s%s ファイル=%s" % (
+                    label, queue_lib.format_bytes(size),
+                    queue_lib.format_duration(elapsed or 0), speed,
+                    result.get("file") or "-"))
+        elif self.job["status"] == "cancelled":
+            queue_lib.append_event_log(
+                self.layout,
+                "ジョブキャンセル: %s 所要=%s" % (
+                    label, queue_lib.format_duration(elapsed or 0)))
+        else:
+            queue_lib.append_event_log(
+                self.layout,
+                "ジョブ失敗: %s 所要=%s 理由=%s" % (
+                    label, queue_lib.format_duration(elapsed or 0),
+                    self.job.get("error") or "-"))
         return 0 if dest == "done" else 1
 
     def parse_result(self):

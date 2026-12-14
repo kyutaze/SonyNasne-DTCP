@@ -47,7 +47,7 @@ DEFAULT_PORT = 28580
 # (normally the install wizard always sets the chosen folder).
 DEFAULT_SHARE_NAME = "nasne-rescue"
 APP_ID = "com.markun.nasne-rescue"
-VERSION = "0.1.6"
+VERSION = "0.1.7"
 
 QUEUE_STATES = ("queued", "running", "done", "failed")
 
@@ -64,6 +64,73 @@ DEFAULT_SETTINGS = {
 
 def now_iso():
     return datetime.now().isoformat(timespec="seconds")
+
+
+def append_event_log(layout, message):
+    """Append one timestamped event line to the manager log.
+
+    The Web UI log view tails var/manager.log, which the start
+    script also redirects manager stdout/stderr into.  Workers run
+    with stdout/stderr discarded, so job events from both manager
+    and worker go through here (O_APPEND, one line per event).
+    Falls back to manager.fallback.log when manager.log is not
+    writable (previous package user's file).  Never raises:
+    logging must not break queue operation.  Callers must never
+    pass credential values.
+    """
+    line = "%s %s\n" % (
+        now_iso(), " ".join(str(message).splitlines()))
+    for name in ("manager.log", "manager.fallback.log"):
+        try:
+            fd = os.open(str(layout.var / name),
+                         os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+        except OSError:
+            continue
+        try:
+            os.write(fd, line.encode("utf-8", errors="replace"))
+        except OSError:
+            pass
+        finally:
+            os.close(fd)
+        return
+
+
+def job_label(job):
+    """Short human label for log lines: title, source, fix flag."""
+    recording = job.get("recording") or {}
+    title = recording.get("title") or "(無題)"
+    parts = ["「%s」" % title]
+    server = job.get("server") if isinstance(job.get("server"), dict) else {}
+    name = server.get("friendly_name") or server.get("name") or ""
+    host = (job.get("host") or "").strip()
+    if name and host:
+        parts.append("nasne=%s (%s)" % (name, host))
+    elif name or host:
+        parts.append("nasne=%s" % (name or host))
+    options = job.get("options") or {}
+    parts.append("変換=%s" % ("有効" if options.get("fix") else "なし"))
+    return " ".join(parts)
+
+
+def format_bytes(num):
+    if not isinstance(num, (int, float)) or num < 0:
+        return "-"
+    for unit in ("B", "KB", "MB", "GB"):
+        if num < 1024 or unit == "GB":
+            return ("%.0f %s" % (num, unit)) if unit == "B" else (
+                "%.1f %s" % (num, unit))
+        num /= 1024.0
+
+
+def format_duration(seconds):
+    seconds = max(0, int(round(seconds)))
+    if seconds < 60:
+        return "%d秒" % seconds
+    minutes, sec = divmod(seconds, 60)
+    if minutes < 60:
+        return "%d分%d秒" % (minutes, sec)
+    hours, minutes = divmod(minutes, 60)
+    return "%d時間%d分" % (hours, minutes)
 
 
 def atomic_write_bytes(path, data, mode=None):

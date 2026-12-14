@@ -87,6 +87,33 @@ class QueueLibTest(unittest.TestCase):
         self.assertEqual(jobs[0]["status"], "corrupt")
         self.assertTrue(bad.exists())
 
+    def test_event_log_and_job_label(self):
+        job = queue_lib.create_job(
+            self.layout,
+            {"id": "x", "content_id": "rec1", "title": "番組",
+             "resources": [{"cleartext_size": 2048}]},
+            fix=True, host="192.0.2.2:58888",
+            server={"friendly_name": "nasne-A"})
+        label = queue_lib.job_label(job)
+        self.assertIn("「番組」", label)
+        self.assertIn("nasne=nasne-A (192.0.2.2:58888)", label)
+        self.assertIn("変換=有効", label)
+        queue_lib.append_event_log(self.layout, "ジョブ追加: %s" % label)
+        queue_lib.append_event_log(self.layout, "複数行\nは1行化")
+        text = (self.layout.var / "manager.log").read_text(
+            encoding="utf-8")
+        self.assertIn("ジョブ追加: 「番組」", text)
+        self.assertIn("複数行 は1行化", text)
+        self.assertEqual(queue_lib.format_bytes(1536), "1.5 KB")
+        self.assertEqual(queue_lib.format_duration(125), "2分5秒")
+
+    def test_event_log_fallback_when_manager_log_unwritable(self):
+        (self.layout.var / "manager.log").mkdir()
+        queue_lib.append_event_log(self.layout, "fallback event")
+        text = (self.layout.var / "manager.fallback.log").read_text(
+            encoding="utf-8")
+        self.assertIn("fallback event", text)
+
     def test_partial_filename_matches_rescue_rules(self):
         recording = {"content_id": "a/b:c", "title": "題名: テスト/1"}
         name = queue_lib.partial_filename(recording)
@@ -420,6 +447,37 @@ class ManagerIntegrationTest(unittest.TestCase):
         job = self.wait_job(job_id, {"cancelled", "failed"}, timeout=30)
         self.assertEqual(job["status"], "cancelled", job)
 
+    def test_05b_job_events_in_log_and_polling_suppressed(self):
+        # Job lifecycle events from earlier tests are in manager.log
+        # (written by manager and worker), with source/fix details.
+        text = (self.var / "manager.log").read_text(encoding="utf-8")
+        for needle in ("ジョブ追加:", "ジョブ開始:", "ジョブ完了:",
+                       "ジョブ失敗:", "ジョブ再試行:",
+                       "ジョブキャンセル", "ジョブ削除:",
+                       "録画一覧取得:", "nasne 発見:",
+                       "変換="):
+            self.assertIn(needle, text)
+        # Credential values never reach the log.
+        self.assertNotIn("ef" * 80, text)
+        self.assertNotIn("12" * 40, text)
+        # Polling access-log policy: suppressed unless debug mode.
+        import manager as manager_mod
+        with tempfile.TemporaryDirectory() as tmp:
+            layout = Layout(Path(tmp) / "var")
+            layout.ensure_dirs()
+            mgr = manager_mod.Manager(layout.var, Path(tmp), Path(tmp))
+            self.assertFalse(manager_mod.should_log_access(
+                mgr, "GET", "/api/jobs"))
+            self.assertFalse(manager_mod.should_log_access(
+                mgr, "GET", "/api/log"))
+            self.assertTrue(manager_mod.should_log_access(
+                mgr, "POST", "/api/jobs"))
+            self.assertTrue(manager_mod.should_log_access(
+                mgr, "GET", "/api/recordings"))
+            queue_lib.save_settings(layout, {"debug_mode": True})
+            self.assertTrue(manager_mod.should_log_access(
+                mgr, "GET", "/api/jobs"))
+
     def test_05_settings(self):
         status, data = self.request("POST", "/api/settings",
                                     {"concurrency": 2, "timeout_sec": 60})
@@ -632,7 +690,7 @@ class BuildSpkTest(unittest.TestCase):
             self.assertIn("manager.fallback.log", start_script)
             self.assertIn("/dev/null", start_script)
             self.assertNotIn("@@", start_script)
-            self.assertIn('version="0.1.6-0007"', info)
+            self.assertIn('version="0.1.7-0008"', info)
             import io
             with tarfile.open(fileobj=io.BytesIO(package_tgz),
                               mode="r:gz") as tar:

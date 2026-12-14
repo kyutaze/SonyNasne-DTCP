@@ -86,6 +86,20 @@ def default_paths():
     return Path(var), target, (Path(share) if share else None)
 
 
+# UI polling endpoints: logging every poll floods manager.log and
+# buries job events, so they are only recorded in debug mode.
+POLLING_PATHS = ("/api/jobs", "/api/log", "/api/status")
+
+
+def should_log_access(manager, method, path):
+    if method == "GET" and path in POLLING_PATHS:
+        try:
+            return bool(manager.settings().get("debug_mode"))
+        except Exception:
+            return False
+    return True
+
+
 class Manager(object):
     def __init__(self, var_dir, target_dir, share_dir=None):
         self.layout = Layout(var_dir)
@@ -97,6 +111,9 @@ class Manager(object):
         self.lock = threading.Lock()
         self.listing_lock = threading.Lock()
         self.stopping = threading.Event()
+
+    def event(self, message):
+        queue_lib.append_event_log(self.layout, message)
 
     # -------------------------------------------------------------- paths
 
@@ -202,11 +219,15 @@ class Manager(object):
                 job["finished_at"] = now_iso()
                 queue_lib.update_job(self.layout, "running", job)
                 queue_lib.move_job(self.layout, job["id"], "running", "failed")
+                self.event("ジョブ失敗 (起動時復旧): %s 中断が繰り返されたため"
+                           % queue_lib.job_label(job))
             else:
                 job["status"] = "queued"
                 job["error"] = "前回の中断から再キューしました"
                 queue_lib.update_job(self.layout, "running", job)
                 queue_lib.move_job(self.layout, job["id"], "running", "queued")
+                self.event("ジョブ再キュー (起動時復旧): %s"
+                           % queue_lib.job_label(job))
 
     def runner_loop(self):
         while not self.stopping.wait(1.0):
@@ -214,7 +235,7 @@ class Manager(object):
                 self.reap_workers()
                 self.claim_jobs()
             except Exception as exc:  # keep the resident alive
-                print("runner error: %s" % exc, file=sys.stderr, flush=True)
+                self.event("キュー監視エラー: %s" % exc)
 
     def reap_workers(self):
         with self.lock:
@@ -241,11 +262,15 @@ class Manager(object):
                     job["finished_at"] = now_iso()
                     queue_lib.update_job(self.layout, "running", job)
                     queue_lib.move_job(self.layout, job_id, "running", "failed")
+                    self.event("ジョブ失敗: %s ワーカー異常終了 (exit %s)"
+                               % (queue_lib.job_label(job), proc.returncode))
                 else:
                     job["status"] = "queued"
                     job["error"] = "ワーカー異常終了のため再キューしました"
                     queue_lib.update_job(self.layout, "running", job)
                     queue_lib.move_job(self.layout, job_id, "running", "queued")
+                    self.event("ジョブ再キュー: %s ワーカー異常終了 (exit %s)"
+                               % (queue_lib.job_label(job), proc.returncode))
 
     def claim_jobs(self):
         concurrency = int(self.settings().get("concurrency") or 1)
@@ -306,6 +331,14 @@ class Manager(object):
                 os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
             except OSError:
                 pass
+            state, path = queue_lib.find_job(self.layout, job_id)
+            label = job_id
+            if path is not None:
+                try:
+                    label = queue_lib.job_label(queue_lib.read_json(path))
+                except Exception:
+                    pass
+            self.event("ジョブキャンセル要求: %s" % label)
             return True
         return False
 
@@ -364,6 +397,10 @@ class Manager(object):
                     lines[-1] if lines else "一覧取得に失敗しました (exit %s)" % proc.returncode
                 )
             listing = json.loads(stdout)
+            server = listing.get("server") or {}
+            self.event("録画一覧取得: %d件 nasne=%s"
+                       % (len(listing.get("recordings") or []),
+                          server.get("friendly_name") or host or "自動発見"))
             listing["_fetched_at"] = now_iso()
             listing["_host"] = host
             queue_lib.atomic_write_json(self.layout.listing_path, listing)
@@ -416,7 +453,12 @@ class Manager(object):
                 raise RuntimeError(
                     lines[-1] if lines else "nasne の発見に失敗しました (exit %s)" % proc.returncode
                 )
-            return json.loads(stdout)
+            result = json.loads(stdout)
+            names = [s.get("friendly_name") or s.get("host") or "?"
+                     for s in result.get("servers") or []]
+            self.event("nasne 発見: %d台 (%s)"
+                       % (len(names), ", ".join(names) or "なし"))
+            return result
 
     def cached_listing(self):
         if self.layout.listing_path.exists():
@@ -485,9 +527,8 @@ class Manager(object):
         size are logged, never its contents.
         """
         safe_name = Path(filename or "credentials.env").name
-        sys.stderr.write(
-            "credentials file import: name=%s size=%d\n"
-            % (safe_name, len(raw)))
+        self.event("資格情報ファイル読み込み: name=%s size=%d"
+                   % (safe_name, len(raw)))
         if len(raw) > 65536:
             raise ValueError("ファイルが大きすぎます (64 KiB 以下にしてください)")
         try:
@@ -499,9 +540,11 @@ class Manager(object):
         if missing:
             raise ValueError(
                 "ファイルに %s がありません" % " / ".join(missing))
-        return self.register_credentials(
+        status = self.register_credentials(
             values["PYDTCPIP_CERTIFICATE"],
             values["PYDTCPIP_PRIVATE_KEY"])
+        self.event("資格情報登録完了")
+        return status
 
     def log_tail(self, max_lines=200):
         """Tail of the manager log file for the Web UI log view.
@@ -530,6 +573,7 @@ class Manager(object):
                 path.unlink()
             except OSError:
                 pass
+        self.event("資格情報削除")
         return self.credentials_status()
 
     # ---------------------------------------------------------------- auth
@@ -574,6 +618,15 @@ def make_handler(manager):
         server_version = "nasne-rescue"
 
         def log_message(self, fmt, *args):
+            # args: (requestline, status, size).  Polling GETs are
+            # suppressed unless debug mode is on, so job events
+            # stay visible in the log view.
+            requestline = str(args[0]) if args else ""
+            parts = requestline.split(" ")
+            method = parts[0] if parts else ""
+            path = urlparse(parts[1]).path if len(parts) > 1 else ""
+            if not should_log_access(manager, method, path):
+                return
             sys.stderr.write("%s %s\n" % (self.address_string(), fmt % args))
 
         # ------------------------------------------------------ helpers
@@ -743,6 +796,13 @@ def make_handler(manager):
                         settings = queue_lib.save_settings(manager.layout, body)
                     except (ValueError, TypeError) as exc:
                         return self.send_error_json(str(exc))
+                    manager.event(
+                        "設定変更: 保存先=%s 同時実行=%s 変換既定=%s "
+                        "デバッグ=%s" % (
+                            settings.get("share_name"),
+                            settings.get("concurrency"),
+                            "有効" if settings.get("fix_default") else "なし",
+                            "有効" if settings.get("debug_mode") else "無効"))
                     return self.send_json(settings)
                 match = re.fullmatch(r"/api/jobs/([A-Za-z0-9-]+)/retry", path)
                 if match:
@@ -853,6 +913,10 @@ def make_handler(manager):
                     fix=bool(fix), force=bool(body.get("force")),
                     host=host, server=server,
                 )
+                manager.event("ジョブ追加: %s サイズ=%s" % (
+                    queue_lib.job_label(job),
+                    queue_lib.format_bytes(
+                        (job.get("progress") or {}).get("bytes_total"))))
                 created.append(job["id"])
             return self.send_json({"created": created})
 
@@ -870,6 +934,7 @@ def make_handler(manager):
             job["attempts"] = 0
             queue_lib.update_job(manager.layout, "failed", job)
             queue_lib.move_job(manager.layout, job_id, "failed", "queued")
+            manager.event("ジョブ再試行: %s" % queue_lib.job_label(job))
             return self.send_json({"ok": True})
 
         # ------------------------------------------------------- DELETE
@@ -909,10 +974,16 @@ def make_handler(manager):
                 )
             # queued/done/failed: remove the job record only.  Rescued
             # files in the shared folder are never deleted here.
+            label = job_id
+            try:
+                label = queue_lib.job_label(queue_lib.read_json(path))
+            except Exception:
+                pass
             try:
                 path.unlink()
             except OSError as exc:
                 return self.send_error_json(str(exc), status=500)
+            manager.event("ジョブ削除: %s (状態=%s)" % (label, state))
             return self.send_json({"ok": True})
 
     return Handler
