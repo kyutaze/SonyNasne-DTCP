@@ -242,6 +242,20 @@
   子プロセス環境、`bin/pydtcpip` ラッパー) で `LD_LIBRARY_PATH`
   に同梱 `python/lib` を設定して解決する。
 
+- 実機投入時の不具合と修正 (2026-12-14): DS216j (DSM 7.2.2) の
+  手動インストールで「プラットフォームではサポートされていません」
+  となった。原因は `build_spk.py` を直接実行した再ビルドで INFO の
+  `arch` が汎用名 `armv7` のまま出力されたこと (プラットフォーム
+  列挙への変換は `build_python_tree.sh` 側にしか無かった)。変換を
+  `build_spk.py` の `INFO_ARCH` に移して単一の正とし、`--arch` は
+  汎用名のみ受け付ける。armv7 の列挙は spksrc
+  `toolchain/syno-armv7-7.1/Makefile` の `TC_ARCH` と一致を確認:
+  `alpine alpine4k armada370 armada375 armada38x armadaxp monaco`
+  (DS216j の Armada 385 は armada38x)。修正後の完全版 `.spk` は
+  27,811,840 バイト (26.5 MiB)、SHA-256
+  `0dd34179e3787cbd35760d1d09170a008a03d0a3146797b0ef2f0c6a2e24d464`、
+  `package.tgz` 内 5,574 エントリ、テスト 13 件合格。
+
 ## 9. 未確定事項
 
 - 実機 DSM でのインストール〜常駐〜一覧〜救出の一連確認

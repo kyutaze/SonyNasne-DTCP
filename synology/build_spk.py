@@ -45,6 +45,20 @@ APP_ID = "com.markun.nasne-rescue"
 MAINTAINER = "markun"
 DEFAULT_VERSION = "0.1.0-0001"
 
+# INFO arch value: DSM wants the platform list of the generic
+# toolchain (TC_ARCH in spksrc toolchain/syno-<arch>-7.1/Makefile),
+# not the generic arch name.  A bare "armv7" is rejected by Package
+# Center as an unsupported platform (seen on DS216j / armada38x).
+INFO_ARCH = {
+    "armv7": "alpine alpine4k armada370 armada375 armada38x armadaxp monaco",
+    "aarch64": "rtd1296 rtd1619b armada37xx",
+    "x64": ("apollolake avoton braswell broadwell broadwellnk "
+            "broadwellnkv2 broadwellntbap bromolow cedarview denverton "
+            "epyc7002 epyc7003 epyc7003ntb geminilake geminilakenk "
+            "grantley icelaked kvmx64 purley r1000 r1000nk v1000 v1000nk"),
+    "noarch": "noarch",
+}
+
 ENGINE_MODULES = [
     "pydtcpip", "aiohttp", "cryptography", "ecdsa", "ifaddr",
     "pydantic", "pydantic_settings", "rich", "typer",
@@ -60,7 +74,7 @@ def substitutions(arch, version):
         "@@PORT@@": str(PORT),
         "@@APP_ID@@": APP_ID,
         "@@MAINTAINER@@": MAINTAINER,
-        "@@ARCH@@": arch,
+        "@@ARCH@@": INFO_ARCH[arch],
         "@@VERSION@@": version,
     }
 
@@ -402,7 +416,9 @@ def build_spk(args):
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Build the .spk package")
     parser.add_argument("--arch", default="armv7",
-                        help="DSM arch value (armv7, x64, aarch64, noarch)")
+                        choices=sorted(INFO_ARCH),
+                        help="generic arch name; INFO arch is written as "
+                             "the platform list for that toolchain")
     parser.add_argument("--version", default=DEFAULT_VERSION)
     parser.add_argument("--python-tree",
                         help="extracted spksrc python314 tree directory")

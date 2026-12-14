@@ -28,6 +28,10 @@
 set -euo pipefail
 
 ARCH="${1:-armv7}"
+case "${ARCH}" in
+    armv7|aarch64|x64) ;;
+    *) echo "unknown arch: ${ARCH}" >&2; exit 1 ;;
+esac
 WORK_DIR="${2:-$(pwd)/build-spksrc}"
 PYDTCPIP_SRC="${3:-}"
 SYNOLOGY_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -86,17 +90,8 @@ python3 -m pip download --no-deps -d "${WORK_DIR}/wheelhouse" \
     -r "${SYNOLOGY_DIR}/spksrc-recipe/src/requirements-pure.txt"
 echo "wheels: $(ls "${WORK_DIR}/wheelhouse" | wc -l)"
 
-# INFO arch value: DSM wants the platform list of the generic
-# toolchain (TC_ARCH in spksrc toolchain/syno-<arch>-7.1/Makefile),
-# not the generic arch name.
-case "${ARCH}" in
-    armv7)   INFO_ARCH="alpine alpine4k armada370 armada375 armada38x armadaxp monaco" ;;
-    aarch64) INFO_ARCH="rtd1296 rtd1619b armada37xx" ;;
-    x64)     INFO_ARCH="apollolake avoton braswell broadwell broadwellnk broadwellnkv2 broadwellntbap bromolow cedarview denverton epyc7002 epyc7003 epyc7003ntb geminilake geminilakenk grantley icelaked kvmx64 purley r1000 r1000nk v1000 v1000nk" ;;
-    *) echo "unknown arch: ${ARCH}" >&2; exit 1 ;;
-esac
 BUILD_ARGS=(
-    --arch "${INFO_ARCH}"
+    --arch "${ARCH}"
     --python-tree "${WORK_DIR}/python-tree"
     --wheelhouse "${WORK_DIR}/wheelhouse"
     --out "${SYNOLOGY_DIR}/dist/nasne-rescue-${ARCH}.spk"

@@ -345,7 +345,12 @@ class BuildSpkTest(unittest.TestCase):
                 self.assertIn(expected, names)
             self.assertIn('package="nasne-rescue"', info)
             self.assertIn('os_min_ver="7.1-42962"', info)
-            self.assertIn('arch="armv7"', info)
+            # INFO arch is the platform list, not the generic name
+            # (a bare "armv7" is rejected by Package Center)
+            self.assertIn(
+                'arch="alpine alpine4k armada370 armada375 armada38x '
+                'armadaxp monaco"', info)
+            self.assertNotIn('arch="armv7"', info)
             self.assertIn('checksum="', info)
             self.assertIn('displayname="nasne 録画吸い出し機"', info)
             # wizard script is executable, offers existing-share
