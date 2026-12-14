@@ -1,5 +1,5 @@
 #!/bin/sh
-# Nothing to do: the shared folder is created by the data-share worker,
-# rescued files stay in the shared folder across uninstall, and DSM
-# removes the package var directory (queue, settings, credentials).
+# Nothing to do here; package-private data (queue, settings,
+# credentials, logs) is deleted by postuninst on UNINSTALL.
+# The shared folder and rescued files are never deleted.
 exit 0

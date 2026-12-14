@@ -79,13 +79,24 @@ if home_user and "homes" in names:
     names.remove("homes")
     names.insert(0, "homes")
     default_note = ("初期値は、インストールしているユーザーのホームフォルダ"
-                    " (homes/" + home_user + ") です。")
+                    " (homes/" + home_user + ") です。homes を選ぶ場合は"
+                    "サブフォルダにユーザー名が必要です (homes 直下には"
+                    "保存しません)。")
+    # DS216j rendered this textfield empty despite defaultValue
+    # (v0.5.1); make it required in the homes case so an empty
+    # field blocks the wizard instead of silently meaning
+    # homes root.  postinst also fills it from SYNOPKG_USERNAME
+    # as a second line of defence.
+    subdir_allow_blank = False
+    subdir_desc = ("保存先サブフォルダ (homes の場合はユーザー名、必須)")
 else:
     # No home folder to preset: preset a new package-named folder
     # so the field is never empty (browser autofill guard).
     default_share = "@@PACKAGE@@"
     default_subdir = ""
     default_note = ("初期値は、新規作成される共有フォルダ @@PACKAGE@@ です。")
+    subdir_allow_blank = True
+    subdir_desc = "保存先サブフォルダ (共有フォルダ内のフォルダ名、空欄可)"
 
 wizard = [
     {
@@ -132,10 +143,11 @@ wizard = [
                 "subitems": [
                     {
                         "key": "wizard_share_subdir",
-                        "desc": "保存先サブフォルダ (共有フォルダ内のフォルダ名、空欄可)",
+                        "desc": subdir_desc,
                         "defaultValue": default_subdir,
+                        "emptyText": default_subdir,
                         "validator": {
-                            "allowBlank": True,
+                            "allowBlank": subdir_allow_blank,
                             "regex": {
                                 "expr": r"/^([^<>:*?\"\\]+(\/[^<>:*?\"\\]+)*)?$/",
                                 "errorText": "サブフォルダ名として使えない文字が含まれています",

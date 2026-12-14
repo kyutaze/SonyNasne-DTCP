@@ -1,5 +1,37 @@
 #!/bin/sh
-# Nothing to do: the shared folder is created by the data-share worker,
-# rescued files stay in the shared folder across uninstall, and DSM
-# removes the package var directory (queue, settings, credentials).
+# Delete package-private data (queue, settings, registered
+# credentials, logs) on a real uninstall, matching the
+# uninstall wizard text.  DSM 7 keeps the package var directory
+# (@appdata/<pkg>, linked as /var/packages/<pkg>/var) across
+# uninstall by itself -- v0.5.1 relied on DSM removing it and
+# everything, credentials included, survived a reinstall on
+# DS216j.  Deleting is the package's own job (the established
+# pattern, e.g. SynoCommunity's installer, empties PKGVAR from
+# postuninst).
+#
+# Guard: an upgrade is an uninstall/install sequence and also
+# runs this script, so deletion must happen only when DSM
+# reports a genuine uninstall.  SYNOPKG_PKG_STATUS is
+# INSTALL / UPGRADE / UNINSTALL; anything else (including
+# unset) keeps the data, so an upgrade can never wipe
+# settings or credentials.
+#
+# Only the contents of the package var directory are removed.
+# The destination shared folder and rescued files live outside
+# var/ and are never touched.  Symlinks inside var/ are removed
+# as links (find without -L does not follow them).
+. "$(dirname "$0")/common.sh"
+
+if [ "${SYNOPKG_PKG_STATUS:-}" = "UNINSTALL" ]; then
+    case "${PKG_VAR}" in
+        */@appdata/*|/var/packages/*/var)
+            if [ -d "${PKG_VAR}" ]; then
+                find "${PKG_VAR}/" -mindepth 1 -delete 2>/dev/null || true
+            fi
+            ;;
+        *)
+            # Unexpected var location: refuse to delete blindly.
+            ;;
+    esac
+fi
 exit 0
