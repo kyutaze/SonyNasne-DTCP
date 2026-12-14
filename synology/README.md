@@ -46,7 +46,7 @@ Docker / Container Manager は不要で、廉価な ARM 機でも動くことを
 | Web UI ポート | `28580` |
 | 共有フォルダ | 固定なし。wizard で既存から選択、または新規名を入力して作成 |
 | DSM アプリ ID (`dsmappname`) | `com.markun.nasne-rescue` (確定) |
-| バージョン | `0.1.9-0010` |
+| バージョン | `0.5.0-0011` |
 | maintainer | `markun` |
 
 ## インストール (利用者手順)
