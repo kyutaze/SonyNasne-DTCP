@@ -642,10 +642,12 @@ async function refreshJobs() {
           ? "開始予測 " + fmtClock(pred.start) + "<br>" : "") +
         "終了予測 " + fmtClock(pred.finish) + "</span>";
     }
-    let detail = "";
-    if (j.result && j.result.file) detail = esc(j.result.file) +
+    let detail = "<span class='note'>変換: " +
+      ((j.options && j.options.fix) ? "有効 (fixed/ へ)" : "なし") +
+      "</span>";
+    if (j.result && j.result.file) detail += "<br>" + esc(j.result.file) +
       (j.result.skipped ? " (取得済みスキップ)" : "");
-    if (j.error) detail += "<span class='err'>" + esc(j.error) + "</span>";
+    if (j.error) detail += "<br><span class='err'>" + esc(j.error) + "</span>";
     if (j.status === "running" && j.log_tail && j.log_tail.length)
       detail += "<br><span class='note'>" + esc(j.log_tail[j.log_tail.length - 1]) + "</span>";
     let actions = "";
