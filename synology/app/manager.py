@@ -503,6 +503,26 @@ class Manager(object):
             values["PYDTCPIP_CERTIFICATE"],
             values["PYDTCPIP_PRIVATE_KEY"])
 
+    def log_tail(self, max_lines=200):
+        """Tail of the manager log file for the Web UI log view.
+
+        The start script redirects manager stdout/stderr to
+        var/manager.log (manager.fallback.log when that file is not
+        writable); the same file remains the on-disk record, this
+        only reads its tail.  Per-job logs live in var/logs/.
+        """
+        candidates = [self.layout.var / "manager.log",
+                      self.layout.var / "manager.fallback.log"]
+        for path in candidates:
+            try:
+                raw = path.read_bytes()
+            except OSError:
+                continue
+            text = raw[-262144:].decode("utf-8", errors="replace")
+            lines = text.splitlines()
+            return {"file": str(path), "lines": lines[-max_lines:]}
+        return {"file": str(candidates[0]), "lines": []}
+
     def delete_credentials(self):
         for path in (self.layout.credentials_path,
                      self.layout.credentials_meta_path):
@@ -647,6 +667,10 @@ def make_handler(manager):
                     if self.require_auth():
                         return self.send_json(manager.settings())
                     return
+                if path == "/api/log":
+                    if self.require_auth():
+                        return self.send_json(manager.log_tail())
+                    return
                 return self.send_error_json("not found", status=404)
             except BrokenPipeError:
                 pass
@@ -714,14 +738,6 @@ def make_handler(manager):
                     return self.api_password(body)
                 if path == "/api/jobs":
                     return self.api_create_jobs(body)
-                if path == "/api/credentials":
-                    try:
-                        status = manager.register_credentials(
-                            body.get("certificate"), body.get("private_key")
-                        )
-                    except ValueError as exc:
-                        return self.send_error_json(str(exc))
-                    return self.send_json(status)
                 if path == "/api/settings":
                     try:
                         settings = queue_lib.save_settings(manager.layout, body)

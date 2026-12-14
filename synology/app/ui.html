@@ -129,6 +129,17 @@
   #auth-box input[type=password] { width: 100%; }
   #auth-box button { width: 100%; padding: .6em; }
   .hidden { display: none !important; }
+  pre.log-view {
+    background: #10283f; color: #d7e6f5; border-radius: 8px;
+    padding: .8em 1em; font-family: ui-monospace, Menlo, Consolas,
+    monospace; font-size: .78em; line-height: 1.5; max-height: 320px;
+    overflow: auto; white-space: pre-wrap; word-break: break-all;
+    margin: .6em 0 0;
+  }
+  dl.debug { display: grid; grid-template-columns: auto 1fr;
+             gap: .25em 1em; font-size: .9em; margin: .6em 0 0; }
+  dl.debug dt { font-weight: 700; color: var(--muted); }
+  dl.debug dd { margin: 0; word-break: break-all; }
   @media (max-width: 640px) {
     main { padding: 0 .6em; }
     section.card { padding: .9em .8em 1em; }
@@ -156,36 +167,10 @@
     <section class="card">
       <div class="row" style="margin:0">
         <span id="engine-status"></span>
-        <span class="note">保存先: <code id="share-dir"></code>
-          <span id="share-state"></span></span>
       </div>
       <div id="share-help" class="warn hidden" style="margin-top:.6em"></div>
       <div id="var-help" class="warn hidden" style="margin-top:.6em"></div>
       <p id="global-error" class="err" style="margin:.5em 0 0"></p>
-    </section>
-
-    <section class="card">
-      <h2>資格情報</h2>
-      <p id="cred-status" class="note"></p>
-      <div class="file-import">
-        <p><strong>credentials.env ファイルから登録</strong>
-          <span class="note">(torne mobile HB と同じ取り込み方式。
-          ファイルを選ぶだけで登録できます)</span></p>
-        <div class="row" style="margin:0">
-          <input type="file" id="cred-file" accept=".env,text/plain">
-          <button id="cred-file-import" class="primary">ファイルを読み込む</button>
-          <span id="cred-file-result"></span>
-        </div>
-      </div>
-      <p class="note">または証明書と秘密鍵 (hex 文字列) を直接入力して登録します。
-         値は保存後に再表示されません。</p>
-      <label class="field">証明書 (PYDTCPIP_CERTIFICATE)<textarea id="cred-cert" rows="3" autocomplete="off" spellcheck="false"></textarea></label>
-      <label class="field">秘密鍵 (PYDTCPIP_PRIVATE_KEY)<textarea id="cred-key" rows="3" autocomplete="off" spellcheck="false"></textarea></label>
-      <div class="row">
-        <button id="cred-save" class="primary">登録する</button>
-        <button id="cred-delete" class="danger">削除する</button>
-        <span id="cred-result"></span>
-      </div>
     </section>
 
     <section class="card">
@@ -227,12 +212,32 @@
     </section>
 
     <section class="card">
+      <h2>資格情報</h2>
+      <p id="cred-status" class="note"></p>
+      <div class="file-import">
+        <p><strong>credentials.env ファイルから登録</strong>
+          <span class="note">(torne mobile HB と同じ取り込み方式。
+          ファイルを選ぶだけで登録できます)</span></p>
+        <div class="row" style="margin:0">
+          <input type="file" id="cred-file" accept=".env,text/plain">
+          <button id="cred-file-import" class="primary">ファイルを読み込む</button>
+          <span id="cred-file-result"></span>
+        </div>
+      </div>
+      <div class="row">
+        <button id="cred-delete" class="danger">削除する</button>
+        <span id="cred-result"></span>
+      </div>
+    </section>
+
+    <section class="card">
       <h2>設定</h2>
       <div class="row">
         <label>保存先共有フォルダ名 <input type="text" id="set-share-name" size="16"></label>
         <label>同時実行数 <input type="number" id="set-concurrency" min="1" max="4" size="3"></label>
         <label>転送タイムアウト秒 (0=無制限) <input type="number" id="set-timeout" min="0" size="7"></label>
         <label><input type="checkbox" id="set-fix-default"> 変換を既定でオン</label>
+        <label><input type="checkbox" id="set-debug-mode"> デバッグモード</label>
         <button id="settings-save" class="primary">保存</button>
         <span id="settings-result"></span>
       </div>
@@ -240,6 +245,10 @@
          変更した場合は、その共有フォルダへのパッケージ用ユーザーの読み書き権限も
          DSM 側で確認してください。ポート変更は設定ファイル <code>var/config.json</code>
          の編集とパッケージ再起動が必要です。</p>
+      <div id="debug-panel" class="hidden">
+        <h2 style="margin-top:1.2em">デバッグ情報</h2>
+        <dl class="debug" id="debug-list"></dl>
+      </div>
       <h2 style="margin-top:1.2em">パスワード変更</h2>
       <div class="row">
         <input type="password" id="pw-current" placeholder="現在のパスワード" autocomplete="current-password">
@@ -247,6 +256,15 @@
         <button id="pw-change">変更</button>
         <span id="pw-result"></span>
       </div>
+    </section>
+
+    <section class="card">
+      <h2>ログ</h2>
+      <div class="row" style="margin:0">
+        <button id="log-refresh" class="small">更新</button>
+        <span class="note" id="log-file"></span>
+      </div>
+      <pre class="log-view" id="log-view">(読み込み中)</pre>
     </section>
   </main>
 </div>
@@ -408,16 +426,6 @@ async function refreshStatus() {
   $("auth-box").classList.add("hidden");
   $("main").classList.remove("hidden");
   $("version").textContent = "v" + st.version;
-  $("share-dir").textContent =
-    (st.share_name ? st.share_name + " (" + st.share_dir + ")" : st.share_dir) +
-    (st.share_realpath && st.share_realpath !== st.share_dir
-      ? " → " + st.share_realpath : "") +
-    (st.run_user ? " / 実行ユーザー: " + st.run_user : "");
-  $("share-state").innerHTML = st.share_writable
-    ? '<span class="ok">書き込み可</span>'
-    : (st.share_exists
-        ? '<span class="err">書き込めません (権限を確認してください)</span>'
-        : '<span class="err">見つかりません (共有フォルダを確認してください)</span>');
   const help = $("share-help");
   if (!st.share_writable) {
     const user = st.run_user || st.package_user || "sc-nasne-rescue";
@@ -448,9 +456,52 @@ async function refreshStatus() {
   $("set-concurrency").value = st.settings.concurrency;
   $("set-timeout").value = st.settings.timeout_sec;
   $("set-fix-default").checked = !!st.settings.fix_default;
+  $("set-debug-mode").checked = !!st.settings.debug_mode;
+  renderDebug(st);
   $("opt-fix").checked = !!st.settings.fix_default;
   return true;
 }
+
+function renderDebug(st) {
+  const panel = $("debug-panel");
+  if (!st.settings.debug_mode) { panel.classList.add("hidden"); return; }
+  const c = st.credentials || {};
+  const rows = [
+    ["バージョン", "v" + st.version],
+    ["保存先共有フォルダ", st.share_name || "(未設定)"],
+    ["保存先パス", st.share_dir || ""],
+    ["保存先実体パス", st.share_realpath || ""],
+    ["保存先の状態", st.share_writable ? "書き込み可"
+      : (st.share_exists ? "書き込めません" : "見つかりません")],
+    ["実行ユーザー", st.run_user || ""],
+    ["パッケージ用ユーザー", st.package_user || ""],
+    ["資格情報", c.unreadable ? "登録済みだが読み取り不可"
+      : (c.present ? "登録済み" : "未登録")],
+    ["証明書の桁数", c.certificate_len ?? "-"],
+    ["秘密鍵の桁数", c.private_key_len ?? "-"],
+    ["資格情報の登録日時", c.registered_at || "-"],
+    ["救出エンジン", st.engine.ready ? "準備完了"
+      : "未同梱 (" + (st.engine.missing || []).join(", ") + ")"],
+    ["ジョブ件数", Object.entries(st.job_counts || {})
+      .map(([k, v]) => k + ": " + v).join(" / ") || "なし"],
+  ];
+  $("debug-list").innerHTML = rows.map(([k, v]) =>
+    "<dt>" + esc(k) + "</dt><dd>" + esc(v) + "</dd>").join("");
+  panel.classList.remove("hidden");
+}
+
+async function refreshLog() {
+  try {
+    const data = await api("GET", "/api/log");
+    $("log-file").textContent = data.file || "";
+    const view = $("log-view");
+    const atBottom = view.scrollTop + view.clientHeight >=
+      view.scrollHeight - 8;
+    view.textContent = (data.lines || []).join("\n") || "(ログは空です)";
+    if (atBottom) view.scrollTop = view.scrollHeight;
+  } catch (e) { /* log view is best-effort */ }
+}
+$("log-refresh").onclick = refreshLog;
 
 function renderVarHelp(v) {
   const box = $("var-help");
@@ -496,9 +547,7 @@ function renderCredStatus(c) {
     return;
   }
   $("cred-status").textContent = c.present
-    ? "登録済み (証明書 " + (c.certificate_len ?? "?") + " 桁 / 秘密鍵 " +
-      (c.private_key_len ?? "?") + " 桁" +
-      (c.registered_at ? "、" + c.registered_at + " 登録" : "") + ")"
+    ? "登録済み"
     : "未登録です。救出を実行するには登録が必要です (一覧取得は不要)。";
 }
 
@@ -508,22 +557,12 @@ $("auth-submit").onclick = async () => {
     await api("POST", authConfigured ? "/api/login" : "/api/setup",
               { password: $("auth-password").value });
     $("auth-password").value = "";
-    if (await refreshStatus()) { loadCachedListing(); refreshJobs(); }
+    if (await refreshStatus()) { loadCachedListing(); refreshJobs(); refreshLog(); }
   } catch (e) { $("auth-error").textContent = e.message; }
 };
 $("auth-password").onkeydown = (e) => { if (e.key === "Enter") $("auth-submit").click(); };
 $("logout").onclick = async () => { await api("POST", "/api/logout", {}); refreshStatus(); };
 
-$("cred-save").onclick = async () => {
-  $("cred-result").textContent = "";
-  try {
-    const st = await api("POST", "/api/credentials", {
-      certificate: $("cred-cert").value, private_key: $("cred-key").value });
-    $("cred-cert").value = ""; $("cred-key").value = "";
-    renderCredStatus(st);
-    $("cred-result").innerHTML = '<span class="ok">登録しました</span>';
-  } catch (e) { $("cred-result").innerHTML = '<span class="err">' + esc(e.message) + "</span>"; }
-};
 $("cred-file-import").onclick = async () => {
   const input = $("cred-file");
   const file = input.files && input.files[0];
@@ -688,6 +727,7 @@ $("settings-save").onclick = async () => {
       concurrency: Number($("set-concurrency").value),
       timeout_sec: Number($("set-timeout").value),
       fix_default: $("set-fix-default").checked,
+      debug_mode: $("set-debug-mode").checked,
       nasne_host: $("nasne-host").value.trim(),
     });
     $("settings-result").innerHTML = '<span class="ok">保存しました</span>';
@@ -708,8 +748,10 @@ $("pw-change").onclick = async () => {
 };
 
 (async () => {
-  if (await refreshStatus()) { loadCachedListing(); refreshJobs(); }
-  setInterval(() => { if (!$("main").classList.contains("hidden")) refreshJobs(); }, 3000);
+  if (await refreshStatus()) { loadCachedListing(); refreshJobs(); refreshLog(); }
+  setInterval(() => {
+    if (!$("main").classList.contains("hidden")) { refreshJobs(); refreshLog(); }
+  }, 3000);
 })();
 </script>
 </body>

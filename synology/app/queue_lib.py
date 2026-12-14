@@ -47,7 +47,7 @@ DEFAULT_PORT = 28580
 # (normally the install wizard always sets the chosen folder).
 DEFAULT_SHARE_NAME = "nasne-rescue"
 APP_ID = "com.markun.nasne-rescue"
-VERSION = "0.1.3"
+VERSION = "0.1.6"
 
 QUEUE_STATES = ("queued", "running", "done", "failed")
 
@@ -58,6 +58,7 @@ DEFAULT_SETTINGS = {
     "concurrency": 1,
     "fix_default": False,
     "timeout_sec": 0,
+    "debug_mode": False,
 }
 
 
@@ -285,6 +286,8 @@ def validate_settings(update):
         cleaned["concurrency"] = concurrency
     if "fix_default" in update:
         cleaned["fix_default"] = bool(update["fix_default"])
+    if "debug_mode" in update:
+        cleaned["debug_mode"] = bool(update["debug_mode"])
     if "timeout_sec" in update:
         timeout = int(update["timeout_sec"])
         if timeout < 0:

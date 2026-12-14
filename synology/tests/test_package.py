@@ -275,25 +275,13 @@ class ManagerIntegrationTest(unittest.TestCase):
         self.assertIsNotNone(type(self).cookie)
         self.assertNotEqual(saved, None)
 
-    def test_02_credentials_registration(self):
-        cert = "ab" * 100
-        key = "cd" * 50
-        status, data = self.request("POST", "/api/credentials",
-                                    {"certificate": cert, "private_key": key})
-        self.assertEqual(status, 200)
-        self.assertTrue(data["present"])
-        self.assertEqual(data["certificate_len"], 200)
-        self.assertEqual(data["private_key_len"], 100)
-        # Values are never echoed back.
-        self.assertNotIn(cert, json.dumps(data))
-        cred_path = self.var / "credentials.env"
-        self.assertEqual(stat.S_IMODE(os.stat(str(cred_path)).st_mode), 0o600)
-        # Invalid hex is rejected and does not clobber the stored file.
-        before = cred_path.read_bytes()
+    def test_02_credentials_direct_input_removed(self):
+        # Direct certificate/key input was removed from the UI and
+        # the API; credentials.env file import is the only route.
         status, _ = self.request("POST", "/api/credentials",
-                                 {"certificate": "zz", "private_key": key})
-        self.assertEqual(status, 400)
-        self.assertEqual(cred_path.read_bytes(), before)
+                                 {"certificate": "ab" * 100,
+                                  "private_key": "cd" * 50})
+        self.assertEqual(status, 404)
 
     def test_02b_credentials_env_file_import(self):
         cert = "ef" * 80
@@ -329,6 +317,26 @@ class ManagerIntegrationTest(unittest.TestCase):
             {"X-Filename": "credentials.env"})
         self.assertEqual(status, 400)
         self.assertEqual(cred_path.read_bytes(), before)
+
+    def test_02c_debug_mode_and_log(self):
+        status, data = self.request("GET", "/api/settings")
+        self.assertEqual(status, 200)
+        self.assertFalse(data["debug_mode"])  # default off
+        status, data = self.request("POST", "/api/settings",
+                                    {"debug_mode": True})
+        self.assertEqual(status, 200)
+        self.assertTrue(data["debug_mode"])
+        status, data = self.request("POST", "/api/settings",
+                                    {"debug_mode": False})
+        self.assertFalse(data["debug_mode"])
+        # Log view returns the manager log tail (file may not exist
+        # in tests; then lines is empty but the path is reported).
+        (self.var / "manager.log").write_text(
+            "line1\nline2\n", encoding="utf-8")
+        status, data = self.request("GET", "/api/log")
+        self.assertEqual(status, 200)
+        self.assertEqual(data["lines"], ["line1", "line2"])
+        self.assertTrue(data["file"].endswith("manager.log"))
 
     def test_03_listing_and_jobs(self):
         status, listing = self.request("GET", "/api/recordings")
@@ -624,7 +632,7 @@ class BuildSpkTest(unittest.TestCase):
             self.assertIn("manager.fallback.log", start_script)
             self.assertIn("/dev/null", start_script)
             self.assertNotIn("@@", start_script)
-            self.assertIn('version="0.1.5-0006"', info)
+            self.assertIn('version="0.1.6-0007"', info)
             import io
             with tarfile.open(fileobj=io.BytesIO(package_tgz),
                               mode="r:gz") as tar:
