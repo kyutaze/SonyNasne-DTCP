@@ -25,6 +25,10 @@
 #      extract wheelhouse from nasnerescuepy package.tgz
 #        -> <work-dir>/wheelhouse
 #   6. build_spk.py --python-tree ... --wheelhouse ... [--pydtcpip-src]
+# Note: re-running in the same work-dir can fail at the recipe
+# re-install step (root-owned work-<arch>-7.1 from docker). For a
+# re-assembly only, re-run build_spk.py with the extracted
+# python-tree/wheelhouse instead.
 set -euo pipefail
 
 ARCH="${1:-armv7}"
@@ -69,8 +73,8 @@ rm -rf "${WORK_DIR}/python-tree" "${WORK_DIR}/wheelhouse" \
 mkdir -p "${WORK_DIR}/python-tree" "${WORK_DIR}/wheelhouse" \
          "${WORK_DIR}/extract-python" "${WORK_DIR}/extract-wheels"
 
-python_spk="$(ls -t "${SPKSRC_DIR}"/packages/python314_*_"${ARCH}"-7.1.spk | head -1)"
-wheels_spk="$(ls -t "${SPKSRC_DIR}"/packages/nasnerescuepy_*_"${ARCH}"-7.1.spk | head -1)"
+python_spk="$(ls -t "${SPKSRC_DIR}"/packages/python314_"${ARCH}"-7.1_*.spk | head -1)"
+wheels_spk="$(ls -t "${SPKSRC_DIR}"/packages/nasnerescuepy_"${ARCH}"-7.1_*.spk | head -1)"
 echo "python spk: ${python_spk}"
 echo "wheels spk: ${wheels_spk}"
 
