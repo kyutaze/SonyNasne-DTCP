@@ -624,7 +624,7 @@ class BuildSpkTest(unittest.TestCase):
             self.assertIn("manager.fallback.log", start_script)
             self.assertIn("/dev/null", start_script)
             self.assertNotIn("@@", start_script)
-            self.assertIn('version="0.1.4-0005"', info)
+            self.assertIn('version="0.1.5-0006"', info)
             import io
             with tarfile.open(fileobj=io.BytesIO(package_tgz),
                               mode="r:gz") as tar:

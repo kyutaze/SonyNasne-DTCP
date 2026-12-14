@@ -78,6 +78,11 @@
                 font-weight: 600; }
   .table-wrap { overflow-x: auto; border: 1px solid var(--line);
                 border-radius: 8px; }
+  .table-wrap.scrollable { max-height: 420px; overflow-y: auto; }
+  .table-wrap.scrollable thead th {
+    position: sticky; top: 0; z-index: 1;
+    box-shadow: inset 0 -1px 0 var(--line);
+  }
   table { border-collapse: collapse; width: 100%; font-size: .9em; }
   th, td { padding: .5em .65em; text-align: left; vertical-align: top;
            border-bottom: 1px solid var(--line); }
@@ -204,7 +209,7 @@
         <label><input type="checkbox" id="opt-force"> 取得済みでも再取得する</label>
         <button id="enqueue" class="primary">選択した録画をキューに追加</button>
       </div>
-      <div class="table-wrap">
+      <div class="table-wrap scrollable">
       <table id="recordings"><thead><tr>
         <th><input type="checkbox" id="check-all"></th><th>タイトル</th><th>日時</th>
         <th>チャンネル</th><th>サイズ</th><th>残コピー</th>
@@ -310,6 +315,82 @@ function fmtBytes(n) {
   if (n >= 1e9) return (n / 1e9).toFixed(2) + " GB";
   if (n >= 1e6) return (n / 1e6).toFixed(1) + " MB";
   return n + " B";
+}
+function fmtSpeed(bps) {
+  if (!bps || bps <= 0) return null;
+  const mbps = bps / 1e6;
+  return (mbps >= 10 ? mbps.toFixed(1) : mbps.toFixed(2)) + " MB/s";
+}
+function fmtClock(date) {
+  const pad = (n) => String(n).padStart(2, "0");
+  const hm = pad(date.getHours()) + ":" + pad(date.getMinutes());
+  const now = new Date();
+  const sameDay = date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() && date.getDate() === now.getDate();
+  return sameDay ? hm
+    : (date.getMonth() + 1) + "/" + date.getDate() + " " + hm;
+}
+function fmtDuration(sec) {
+  if (sec < 90) return "約" + Math.max(1, Math.round(sec)) + "秒";
+  if (sec < 5400) return "約" + Math.round(sec / 60) + "分";
+  const h = Math.floor(sec / 3600), m = Math.round((sec % 3600) / 60);
+  return "約" + h + "時間" + (m ? m + "分" : "");
+}
+// Estimate finish times for running jobs and start/finish times for
+// queued jobs. Returns a Map of job id -> {start, finish} (Date).
+// No estimate while a running job's speed is still unstable (first
+// seconds after start, or no speed sample yet).
+function predictJobs(jobs) {
+  const now = Date.now();
+  const preds = new Map();
+  const running = jobs.filter((j) => j.status === "running");
+  // Reference speed for queued jobs: current running speed if any,
+  // else the actual average speed of the most recent finished job.
+  let refSpeed = null;
+  const speeds = running.map((j) => (j.progress || {}).speed_bps)
+    .filter((v) => v > 0);
+  if (speeds.length)
+    refSpeed = speeds.reduce((a, b) => a + b, 0) / speeds.length;
+  if (!refSpeed) {
+    const done = jobs.filter((j) => j.status === "done" &&
+      j.started_at && j.finished_at &&
+      (j.progress || {}).bytes_total > 0)
+      .sort((a, b) => (a.finished_at < b.finished_at ? 1 : -1))[0];
+    if (done) {
+      const sec = (Date.parse(done.finished_at) -
+                   Date.parse(done.started_at)) / 1000;
+      if (sec > 0) refSpeed = done.progress.bytes_total / sec;
+    }
+  }
+  const concurrency = Math.max(1,
+    Number(document.getElementById("set-concurrency").value) || 1);
+  const slots = [];  // epoch ms when each slot becomes free
+  for (const j of running) {
+    const p = j.progress || {};
+    const started = j.started_at ? Date.parse(j.started_at) : null;
+    const stable = p.speed_bps > 0 && p.bytes_total > 0 &&
+      p.bytes_done > 0 && started && now - started >= 10000;
+    if (stable) {
+      const remainSec = Math.max(0,
+        (p.bytes_total - p.bytes_done) / p.speed_bps);
+      const finish = now + remainSec * 1000;
+      preds.set(j.id, { finish: new Date(finish), remainSec });
+      slots.push(finish);
+    } else {
+      slots.push(null);  // unknown; blocks queued prediction
+    }
+  }
+  while (slots.length < concurrency) slots.push(now);
+  for (const j of jobs.filter((j) => j.status === "queued")) {
+    const total = (j.progress || {}).bytes_total;
+    if (!refSpeed || !total || slots.includes(null)) continue;
+    slots.sort((a, b) => a - b);
+    const start = Math.max(now, slots[0]);
+    const finish = start + (total / refSpeed) * 1000;
+    preds.set(j.id, { start: new Date(start), finish: new Date(finish) });
+    slots[0] = finish;
+  }
+  return preds;
 }
 
 async function refreshStatus() {
@@ -538,15 +619,28 @@ async function refreshJobs() {
   let data;
   try { data = await api("GET", "/api/jobs"); } catch (e) { return; }
   const tbody = $("jobs").querySelector("tbody");
+  const preds = predictJobs(data.jobs);
   tbody.innerHTML = data.jobs.slice().reverse().map((j) => {
     const p = j.progress || {};
+    const pred = preds.get(j.id);
     let progress = "";
-    if (j.status === "running" || j.status === "done") {
+    if (j.status === "running") {
       const pct = p.percent != null ? p.percent : 0;
+      const speed = fmtSpeed(p.speed_bps);
       progress = "<div class='bar'><div style='width:" + pct + "%'></div><span>" +
         (p.percent != null ? p.percent + "%" : fmtBytes(p.bytes_done)) +
-        (p.speed_bps ? " / " + fmtBytes(p.speed_bps) + "/s" : "") + "</span></div>" +
-        "<span class='note'>" + fmtBytes(p.bytes_done) + " / " + fmtBytes(p.bytes_total) + "</span>";
+        (speed ? " / " + speed : "") + "</span></div>" +
+        "<span class='note'>" + fmtBytes(p.bytes_done) + " / " +
+        fmtBytes(p.bytes_total) +
+        (pred ? "<br>終了予測 " + fmtClock(pred.finish) +
+          " (残り" + fmtDuration(pred.remainSec) + ")" : "") + "</span>";
+    } else if (j.status === "done") {
+      progress = "<span class='note'>" + fmtBytes(p.bytes_total) + "</span>";
+    } else if (j.status === "queued" && pred) {
+      progress = "<span class='note'>" +
+        (pred.start.getTime() > Date.now() + 60000
+          ? "開始予測 " + fmtClock(pred.start) + "<br>" : "") +
+        "終了予測 " + fmtClock(pred.finish) + "</span>";
     }
     let detail = "";
     if (j.result && j.result.file) detail = esc(j.result.file) +
