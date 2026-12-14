@@ -15,7 +15,7 @@ With `--probe`, only the connection check runs: the recorder is located
 JSON, without browsing any recordings.
 
 Run with pydtcpip's venv Python so that `pydtcpip` is importable:
-    <pydtcpip>/.venv/bin/python list_recordings.py [--host 192.168.11.129]
+    <pydtcpip>/.venv/bin/python list_recordings.py [--host 192.0.2.10]
 """
 
 import argparse
@@ -110,7 +110,7 @@ def recording_dump(recording: Recording) -> dict:
 def location_for_host(host: str) -> str:
     """Device description URL for a manually specified recorder.
 
-    Accepts a bare host (`192.168.11.129`, which gets the nasne DMS port
+    Accepts a bare host (`192.0.2.10`, which gets the nasne DMS port
     58888), a `host:port` pair, or a full description URL.
     """
     if host.startswith(('http://', 'https://')):
@@ -172,11 +172,11 @@ async def run(timeout: float, host: str | None, probe: bool = False,
             if not servers:
                 print('no media servers found', file=sys.stderr)
                 return 1
-            server = next((s for s in servers if s.profile.name == 'sie_nasne'), None)
+            server = next((s for s in servers if s.profile.name in ('nasne', 'sie_nasne')), None)
             if server is None:
                 if len(servers) != 1:
                     print(
-                        'multiple servers found, none matched the sie_nasne profile',
+                        'multiple servers found, none matched a nasne profile',
                         file=sys.stderr,
                     )
                     return 1

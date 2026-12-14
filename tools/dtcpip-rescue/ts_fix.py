@@ -251,10 +251,10 @@ class Converter:
             return pkt
         ptr = payload[0]
         sec = bytearray(payload[1 + ptr:])
-        if sec[0] != 0x00:
+        if len(sec) < 3 or sec[0] != 0x00:
             return pkt
         length = ((sec[1] & 0x0F) << 8) | sec[2]
-        if 3 + length > len(sec):
+        if length < 9 or (length - 9) % 4 or 3 + length > len(sec):
             return pkt
         self.tsid = int.from_bytes(sec[3:5], 'big')
         for i in range(8, 3 + length - 4, 4):
@@ -324,9 +324,11 @@ class Converter:
 
     # --- scheduling
     def due(self, name: str, interval_s: float) -> bool:
-        last = self.last_emit.get(name)
-        if last is None or self.pcr is None:
+        if name not in self.last_emit:
             return True
+        if self.pcr is None:
+            return False
+        last = self.last_emit[name]
         return (self.pcr - last) % PCR_WRAP >= interval_s * PCR_HZ
 
     def emit_tables(self, out: list):
@@ -372,8 +374,13 @@ class Converter:
                     pid = ((pkt[1] & 0x1F) << 8) | pkt[2]
                     afc = (pkt[3] >> 4) & 3
                     if afc & 2 and pkt[4] >= 7 and pkt[5] & 0x10:
+                        first_pcr = self.pcr is None
                         self.pcr = ((pkt[6] << 25) | (pkt[7] << 17) | (pkt[8] << 9)
                                     | (pkt[9] << 1) | (pkt[10] >> 7))
+                        if first_pcr:
+                            # Start timing tables already emitted without a clock.
+                            for name in self.last_emit:
+                                self.last_emit[name] = self.pcr
                     if pid == 0x0000:
                         out.append(self.rewrite_pat(pkt))
                         self.emit_tables(out)
