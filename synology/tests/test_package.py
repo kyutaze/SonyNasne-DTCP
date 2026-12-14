@@ -333,17 +333,32 @@ class BuildSpkTest(unittest.TestCase):
                 names = tar.getnames()
                 info = tar.extractfile("INFO").read().decode()
                 package_tgz = tar.extractfile("package.tgz").read()
+                wizard = tar.getmember("WIZARD_UIFILES/install_uifile.sh")
+                wizard_text = tar.extractfile(wizard).read().decode()
+                resource = tar.extractfile("conf/resource").read().decode()
             for expected in ("INFO", "PACKAGE_ICON.PNG",
                              "PACKAGE_ICON_256.PNG", "package.tgz",
                              "scripts/start-stop-status",
                              "scripts/postinst", "conf/privilege",
                              "conf/resource",
-                             "WIZARD_UIFILES/install_uifile"):
+                             "WIZARD_UIFILES/install_uifile.sh"):
                 self.assertIn(expected, names)
             self.assertIn('package="nasne-rescue"', info)
             self.assertIn('os_min_ver="7.1-42962"', info)
             self.assertIn('arch="armv7"', info)
             self.assertIn('checksum="', info)
+            self.assertIn('displayname="nasne 録画吸い出し機"', info)
+            # wizard script is executable, offers existing-share
+            # selection with no preset folder name
+            self.assertTrue(wizard.mode & 0o111)
+            self.assertIn("wizard_share_name", wizard_text)
+            self.assertIn("combobox", wizard_text)
+            self.assertNotIn("defaultValue", wizard_text.split(
+                "wizard_share_name")[1].split("wizard_admin_password")[0])
+            self.assertNotIn("@@", wizard_text)
+            # data-share grant follows the wizard answer
+            self.assertIn("{{wizard_share_name}}", resource)
+            self.assertIn("sc-nasne-rescue", resource)
             import io
             with tarfile.open(fileobj=io.BytesIO(package_tgz),
                               mode="r:gz") as tar:

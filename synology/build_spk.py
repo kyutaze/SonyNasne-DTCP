@@ -34,11 +34,13 @@ from pathlib import Path
 SYNOLOGY_DIR = Path(__file__).resolve().parent
 REPO_DIR = SYNOLOGY_DIR.parent
 
-# Provisional identifiers (see README.md).  Change here + queue_lib.py.
+# Identifiers (see README.md).  Display name and app ID are final;
+# package name, port and version are still provisional.  The shared
+# folder is chosen in the install wizard, not preset here.
+# Change here + queue_lib.py.
 PACKAGE = "nasne-rescue"
-DISPLAY_NAME = "nasne 録画救出"
+DISPLAY_NAME = "nasne 録画吸い出し機"
 PORT = 28580
-SHARE_NAME = "nasne-rescue"
 APP_ID = "com.markun.nasne-rescue"
 MAINTAINER = "markun"
 DEFAULT_VERSION = "0.1.0-0001"
@@ -56,7 +58,6 @@ def substitutions(arch, version):
         "@@PACKAGE@@": PACKAGE,
         "@@DISPLAY_NAME@@": DISPLAY_NAME,
         "@@PORT@@": str(PORT),
-        "@@SHARE@@": SHARE_NAME,
         "@@APP_ID@@": APP_ID,
         "@@MAINTAINER@@": MAINTAINER,
         "@@ARCH@@": arch,
@@ -275,9 +276,17 @@ def build_target(staging, args, subs):
             if not src_pkg.is_dir():
                 raise SystemExit("pydtcpip package not found in %s"
                                  % args.pydtcpip_src)
-            copy_tree(src_pkg, site_packages / "pydtcpip")
-            for cache in (site_packages / "pydtcpip").rglob("__pycache__"):
-                shutil.rmtree(str(cache), ignore_errors=True)
+            if not (src_pkg / "__init__.py").is_file():
+                raise SystemExit(
+                    "%s is not the pydtcpip package directory "
+                    "(no __init__.py); --pydtcpip-src must point at the "
+                    "checkout root containing pydtcpip/__init__.py"
+                    % src_pkg)
+            shutil.copytree(
+                str(src_pkg), str(site_packages / "pydtcpip"),
+                symlinks=True,
+                ignore=shutil.ignore_patterns(
+                    ".venv", ".uvtools", ".git", "__pycache__"))
             print("pydtcpip copied from %s" % args.pydtcpip_src)
 
     write_notices(staging, args.pydtcpip_src)
@@ -370,8 +379,9 @@ def build_spk(args):
             wizard_dir = SYNOLOGY_DIR / "spk" / "WIZARD_UIFILES"
             for wizard in sorted(wizard_dir.iterdir()):
                 text = substitute(wizard.read_text(encoding="utf-8"), subs)
+                mode = 0o755 if wizard.name.endswith(".sh") else 0o644
                 add_bytes(tar, "WIZARD_UIFILES/" + wizard.name,
-                          text.encode("utf-8"))
+                          text.encode("utf-8"), mode=mode)
 
     size = out_path.stat().st_size
     print("built %s (%.1f MiB, arch=%s, version=%s)"

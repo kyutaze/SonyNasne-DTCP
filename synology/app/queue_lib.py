@@ -38,11 +38,13 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-# Provisional identifiers (see synology/README.md).  Kept in one place
+# Identifiers (see synology/README.md).  Kept in one place
 # for the Python side; build_spk.py mirrors them into INFO / ui/config.
 PACKAGE_NAME = "nasne-rescue"
-DISPLAY_NAME = "nasne 録画救出"
+DISPLAY_NAME = "nasne 録画吸い出し機"
 DEFAULT_PORT = 28580
+# Emergency fallback only, used if config.json has no share_name
+# (normally the install wizard always sets the chosen folder).
 DEFAULT_SHARE_NAME = "nasne-rescue"
 APP_ID = "com.markun.nasne-rescue"
 VERSION = "0.1.0"

@@ -63,16 +63,16 @@
 `WIZARD_UIFILES/`。`package.tgz` は
 `/var/packages/<pkg>/target/` に展開される。
 
-識別子は仮置き (確定していない)。変更箇所は `synology/build_spk.py`
+表示名と DSM アプリ ID は確定。他は仮置き。共有フォルダは固定せず、インストール wizard で既存から選択、または新規名を入力して作成する (install_uifile.sh が既存フォルダを列挙し、編集可能 combobox を生成)。変更箇所は `synology/build_spk.py`
 と `synology/app/queue_lib.py` の定数。
 
 | 項目 | 仮置き値 |
 |---|---|
 | パッケージ名 | `nasne-rescue` |
-| 表示名 | `nasne 録画救出` |
+| 表示名 | `nasne 録画吸い出し機` (確定) |
 | Web UI ポート | `28580` |
-| 既定共有フォルダ名 | `nasne-rescue` |
-| DSM アプリ ID | `com.markun.nasne-rescue` |
+| 共有フォルダ | 固定なし。wizard で選択/新規作成 |
+| DSM アプリ ID | `com.markun.nasne-rescue` (確定) |
 | バージョン | `0.1.0-0001` |
 | maintainer | `markun` |
 

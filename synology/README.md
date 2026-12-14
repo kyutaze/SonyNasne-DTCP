@@ -1,4 +1,4 @@
-# Synology DSM パッケージ (.spk) — nasne 録画救出
+# Synology DSM パッケージ (.spk) — nasne 録画吸い出し機
 
 公式 FW の nasne に残っている録画を、Synology NAS 上で DTCP-IP 経由
 (コピーを消費しない `stream` 転送) で救出する DSM 7 向けパッケージ。
@@ -32,18 +32,20 @@ Docker / Container Manager は不要で、廉価な ARM 機でも動くことを
   マネージャ/ワーカーはファイルパスを渡すだけで、値を読まない。
   SSH やファイル配置は利用者に要求しない。
 
-## 識別子 (仮置き)
+## 識別子
 
-以下は仮置きであり、確定していない。変更箇所は `build_spk.py` と
-`app/queue_lib.py` の定数。
+表示名と DSM アプリ ID は確定。パッケージ名・ポート・バージョンは
+仮置き。共有フォルダ名は固定せず、インストール時の wizard で選ぶ
+(既存フォルダの選択、または新規名の入力で作成)。変更箇所は
+`build_spk.py` と `app/queue_lib.py` の定数。
 
 | 項目 | 仮置き値 |
 |---|---|
 | パッケージ名 (`package`) | `nasne-rescue` |
-| 表示名 (`displayname`) | `nasne 録画救出` |
+| 表示名 (`displayname`) | `nasne 録画吸い出し機` (確定) |
 | Web UI ポート | `28580` |
-| 既定共有フォルダ名 | `nasne-rescue` |
-| DSM アプリ ID (`dsmappname`) | `com.markun.nasne-rescue` |
+| 共有フォルダ | 固定なし。wizard で既存から選択、または新規名を入力して作成 |
+| DSM アプリ ID (`dsmappname`) | `com.markun.nasne-rescue` (確定) |
 | バージョン | `0.1.0-0001` |
 | maintainer | `markun` |
 
@@ -52,7 +54,8 @@ Docker / Container Manager は不要で、廉価な ARM 機でも動くことを
 1. パッケージセンター → 設定 → 信頼レベルを「すべての発行者」にする。
 2. 手動インストールで対象アーキテクチャの `.spk` をアップロードする
    (未署名パッケージの警告が出る)。
-3. wizard で保存先共有フォルダ名、Web UI パスワード (空欄なら初回
+3. wizard で保存先共有フォルダ (既存から選択、または新規名を入力
+   して作成)、Web UI パスワード (空欄なら初回
    アクセス時に設定)、nasne アドレス (空欄で自動発見) を入力する。
 4. DSM デスクトップのアイコン、または `http://<NAS>:28580/` を開き、
    資格情報を登録して録画一覧から救出をキューに追加する。
