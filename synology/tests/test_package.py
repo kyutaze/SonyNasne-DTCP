@@ -463,27 +463,16 @@ class ManagerIntegrationTest(unittest.TestCase):
         # Job-start is recorded exactly once per started job
         # (manager-side at worker spawn, no worker duplicate).
         self.assertGreaterEqual(text.count("ジョブ開始:"), 1)
-        # Polling access-log policy: never recorded, debug included.
+        # No HTTP access log at all: log_message is a no-op and
+        # the access-log policy helper is gone.
         import manager as manager_mod
+        self.assertFalse(hasattr(manager_mod, "should_log_access"))
         with tempfile.TemporaryDirectory() as tmp:
-            layout = Layout(Path(tmp) / "var")
-            layout.ensure_dirs()
-            mgr = manager_mod.Manager(layout.var, Path(tmp), Path(tmp))
-            self.assertFalse(manager_mod.should_log_access(
-                mgr, "GET", "/api/jobs"))
-            self.assertFalse(manager_mod.should_log_access(
-                mgr, "GET", "/api/log"))
-            self.assertTrue(manager_mod.should_log_access(
-                mgr, "POST", "/api/jobs"))
-            self.assertTrue(manager_mod.should_log_access(
-                mgr, "GET", "/api/recordings"))
-            queue_lib.save_settings(layout, {"debug_mode": True})
-            self.assertFalse(manager_mod.should_log_access(
-                mgr, "GET", "/api/jobs"))
-            self.assertFalse(manager_mod.should_log_access(
-                mgr, "GET", "/api/log"))
-            self.assertFalse(manager_mod.should_log_access(
-                mgr, "GET", "/api/status"))
+            mgr = manager_mod.Manager(Path(tmp) / "var", Path(tmp), Path(tmp))
+            handler_cls = manager_mod.make_handler(mgr)
+        self.assertIsNone(handler_cls.log_message(
+            object.__new__(handler_cls),
+            '"%s" %s %s', "GET /api/jobs HTTP/1.1", "200", "-"))
 
     def test_05_settings(self):
         status, data = self.request("POST", "/api/settings",
@@ -697,7 +686,7 @@ class BuildSpkTest(unittest.TestCase):
             self.assertIn("manager.fallback.log", start_script)
             self.assertIn("/dev/null", start_script)
             self.assertNotIn("@@", start_script)
-            self.assertIn('version="0.1.8-0009"', info)
+            self.assertIn('version="0.1.9-0010"', info)
             import io
             with tarfile.open(fileobj=io.BytesIO(package_tgz),
                               mode="r:gz") as tar:

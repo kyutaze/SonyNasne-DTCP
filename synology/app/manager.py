@@ -86,19 +86,6 @@ def default_paths():
     return Path(var), target, (Path(share) if share else None)
 
 
-# UI polling endpoints: logging every poll floods manager.log and
-# buries job events (a job-start line was pushed out of the log
-# view's tail this way), so they are never recorded, debug mode
-# included.
-POLLING_PATHS = ("/api/jobs", "/api/log", "/api/status")
-
-
-def should_log_access(manager, method, path):
-    if method == "GET" and path in POLLING_PATHS:
-        return False
-    return True
-
-
 class Manager(object):
     def __init__(self, var_dir, target_dir, share_dir=None):
         self.layout = Layout(var_dir)
@@ -632,16 +619,10 @@ def make_handler(manager):
         server_version = "nasne-rescue"
 
         def log_message(self, fmt, *args):
-            # args: (requestline, status, size).  Polling GETs are
-            # never recorded, so job events stay visible in the
-            # log view.
-            requestline = str(args[0]) if args else ""
-            parts = requestline.split(" ")
-            method = parts[0] if parts else ""
-            path = urlparse(parts[1]).path if len(parts) > 1 else ""
-            if not should_log_access(manager, method, path):
-                return
-            sys.stderr.write("%s %s\n" % (self.address_string(), fmt % args))
+            # No HTTP access log: the log file/view carries only
+            # action events (job lifecycle etc.), debug mode
+            # included.
+            pass
 
         # ------------------------------------------------------ helpers
 
