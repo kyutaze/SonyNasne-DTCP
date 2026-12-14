@@ -172,16 +172,9 @@ class Worker(object):
         self.job["attempts"] = int(self.job.get("attempts") or 0) + 1
         self._started_monotonic = time.monotonic()
         self.write_job(force=True)
-        host = (self.job.get("host")
-                or self.settings.get("nasne_host") or "").strip()
-        queue_lib.append_event_log(
-            self.layout,
-            "ジョブ開始: %s 試行=%d サイズ=%s%s" % (
-                queue_lib.job_label(self.job), self.job["attempts"],
-                queue_lib.format_bytes(
-                    (self.job.get("progress") or {}).get("bytes_total")),
-                "" if self.job.get("host") or not host
-                else " nasne=%s (設定)" % host))
+        # The job-start event is recorded by the manager when it
+        # spawns this worker; completion/failure/cancel are
+        # recorded here in finalize().
 
         command, env = self.build_command()
         log_path = self.layout.logs_dir / ("job-%s.log" % self.job["id"])

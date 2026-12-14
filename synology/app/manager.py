@@ -87,16 +87,15 @@ def default_paths():
 
 
 # UI polling endpoints: logging every poll floods manager.log and
-# buries job events, so they are only recorded in debug mode.
+# buries job events (a job-start line was pushed out of the log
+# view's tail this way), so they are never recorded, debug mode
+# included.
 POLLING_PATHS = ("/api/jobs", "/api/log", "/api/status")
 
 
 def should_log_access(manager, method, path):
     if method == "GET" and path in POLLING_PATHS:
-        try:
-            return bool(manager.settings().get("debug_mode"))
-        except Exception:
-            return False
+        return False
     return True
 
 
@@ -311,6 +310,21 @@ class Manager(object):
         )
         with self.lock:
             self.workers[job_id] = proc
+        try:
+            job = queue_lib.read_json(
+                self.layout.queue_dir / "running" / (job_id + ".json"))
+        except Exception:
+            job = {}
+        host = (job.get("host")
+                or self.settings().get("nasne_host") or "").strip()
+        self.event(
+            "ジョブ開始: %s 試行=%d サイズ=%s%s" % (
+                queue_lib.job_label(job),
+                int(job.get("attempts") or 0) + 1,
+                queue_lib.format_bytes(
+                    (job.get("progress") or {}).get("bytes_total")),
+                "" if job.get("host") or not host
+                else " nasne=%s (設定)" % host))
 
     def child_env(self):
         env = dict(os.environ)
@@ -619,8 +633,8 @@ def make_handler(manager):
 
         def log_message(self, fmt, *args):
             # args: (requestline, status, size).  Polling GETs are
-            # suppressed unless debug mode is on, so job events
-            # stay visible in the log view.
+            # never recorded, so job events stay visible in the
+            # log view.
             requestline = str(args[0]) if args else ""
             parts = requestline.split(" ")
             method = parts[0] if parts else ""

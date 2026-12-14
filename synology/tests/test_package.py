@@ -460,7 +460,10 @@ class ManagerIntegrationTest(unittest.TestCase):
         # Credential values never reach the log.
         self.assertNotIn("ef" * 80, text)
         self.assertNotIn("12" * 40, text)
-        # Polling access-log policy: suppressed unless debug mode.
+        # Job-start is recorded exactly once per started job
+        # (manager-side at worker spawn, no worker duplicate).
+        self.assertGreaterEqual(text.count("ジョブ開始:"), 1)
+        # Polling access-log policy: never recorded, debug included.
         import manager as manager_mod
         with tempfile.TemporaryDirectory() as tmp:
             layout = Layout(Path(tmp) / "var")
@@ -475,8 +478,12 @@ class ManagerIntegrationTest(unittest.TestCase):
             self.assertTrue(manager_mod.should_log_access(
                 mgr, "GET", "/api/recordings"))
             queue_lib.save_settings(layout, {"debug_mode": True})
-            self.assertTrue(manager_mod.should_log_access(
+            self.assertFalse(manager_mod.should_log_access(
                 mgr, "GET", "/api/jobs"))
+            self.assertFalse(manager_mod.should_log_access(
+                mgr, "GET", "/api/log"))
+            self.assertFalse(manager_mod.should_log_access(
+                mgr, "GET", "/api/status"))
 
     def test_05_settings(self):
         status, data = self.request("POST", "/api/settings",
@@ -690,7 +697,7 @@ class BuildSpkTest(unittest.TestCase):
             self.assertIn("manager.fallback.log", start_script)
             self.assertIn("/dev/null", start_script)
             self.assertNotIn("@@", start_script)
-            self.assertIn('version="0.1.7-0008"', info)
+            self.assertIn('version="0.1.8-0009"', info)
             import io
             with tarfile.open(fileobj=io.BytesIO(package_tgz),
                               mode="r:gz") as tar:
