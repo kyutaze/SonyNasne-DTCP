@@ -43,7 +43,7 @@ DISPLAY_NAME = "nasne 録画吸い出し機"
 PORT = 28580
 APP_ID = "com.markun.nasne-rescue"
 MAINTAINER = "markun"
-DEFAULT_VERSION = "0.1.2-0003"
+DEFAULT_VERSION = "0.1.3-0004"
 
 # INFO arch value: DSM wants the platform list of the generic
 # toolchain (TC_ARCH in spksrc toolchain/syno-<arch>-7.1/Makefile),

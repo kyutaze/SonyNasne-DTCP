@@ -23,7 +23,9 @@ def main():
         print("var directory unknown", file=sys.stderr)
         return 2
     layout = Layout(var_dir)
-    layout.ensure_dirs()
+    for failed in layout.ensure_dirs():
+        print("cannot create %s (owner mismatch?)" % failed,
+              file=sys.stderr)
 
     update = {}
     share_name = (os.environ.get("wizard_share_name") or "").strip()
@@ -40,7 +42,10 @@ def main():
 
     password = os.environ.get("wizard_admin_password") or ""
     if password and queue_lib.load_auth(layout) is None:
-        queue_lib.save_auth(layout, password)
+        try:
+            queue_lib.save_auth(layout, password)
+        except Exception as exc:
+            print("password not saved: %s" % exc, file=sys.stderr)
     return 0
 
 

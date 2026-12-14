@@ -47,7 +47,7 @@ DEFAULT_PORT = 28580
 # (normally the install wizard always sets the chosen folder).
 DEFAULT_SHARE_NAME = "nasne-rescue"
 APP_ID = "com.markun.nasne-rescue"
-VERSION = "0.1.2"
+VERSION = "0.1.3"
 
 QUEUE_STATES = ("queued", "running", "done", "failed")
 
@@ -128,11 +128,103 @@ class Layout(object):
         return self.state_dir(state) / (job_id + ".json")
 
     def ensure_dirs(self):
-        for state in QUEUE_STATES:
-            self.state_dir(state).mkdir(parents=True, exist_ok=True)
-        self.logs_dir.mkdir(parents=True, exist_ok=True)
-        self.listing_out_dir.mkdir(parents=True, exist_ok=True)
-        self.engine_data_dir.mkdir(parents=True, exist_ok=True)
+        """Best effort: a directory owned by a previous package
+        user may refuse creation/writes.  Never raise here; the
+        manager must still start so the Web UI can explain the
+        situation.  Returns the list of paths that failed."""
+        failed = []
+        dirs = [self.state_dir(state) for state in QUEUE_STATES]
+        dirs += [self.logs_dir, self.listing_out_dir,
+                 self.engine_data_dir]
+        for directory in dirs:
+            try:
+                directory.mkdir(parents=True, exist_ok=True)
+            except OSError:
+                failed.append(str(directory))
+        return failed
+
+
+# ------------------------------------------------- unreadable var/ files
+#
+# Versions <= 0.1.1 did not declare "username" in conf/privilege,
+# so DSM ran the package as its default user and var/ files
+# (config, auth hash, credentials.env 0600, queue) may be owned
+# by that user.  From 0.1.2 the runtime user is sc-<pkg>; without
+# root (DSM 7 rejects unsigned root ctrl-scripts) ownership
+# cannot be absorbed by chown.  The recovery contract:
+#   - detect files the current user cannot read,
+#   - never overwrite or delete them implicitly: before writing
+#     a replacement, rename the unreadable file aside as
+#     "<name>.unreadable-<timestamp>" in the same directory,
+#   - surface the situation in the Web UI and guide
+#     re-registration (credentials / password / share name).
+# If the old owner was in fact sc-<pkg>, nothing here triggers.
+
+def file_unreadable(path):
+    path = Path(path)
+    return path.exists() and not os.access(str(path), os.R_OK)
+
+
+def preserve_unreadable(path):
+    """Rename an unreadable file aside; return the new path or
+    None when there was nothing to preserve / rename failed.
+    The data is kept, never deleted."""
+    path = Path(path)
+    if not file_unreadable(path):
+        return None
+    stamp = datetime.now().strftime("%Y%m%d%H%M%S")
+    for suffix in ("", "-%d" % os.getpid()):
+        candidate = path.with_name(
+            "%s.unreadable-%s%s" % (path.name, stamp, suffix))
+        if candidate.exists():
+            continue
+        try:
+            os.rename(str(path), str(candidate))
+            return candidate
+        except OSError:
+            return None
+    return None
+
+
+def var_issues(layout):
+    """Unreadable var/ entries for the Web UI diagnosis banner."""
+    issues = []
+    named = [
+        (layout.config_path, "設定 (config.json)"),
+        (layout.auth_path, "パスワード (auth.json)"),
+        (layout.credentials_path, "資格情報 (credentials.env)"),
+        (layout.credentials_meta_path, "資格情報メタ"),
+        (layout.listing_path, "録画一覧キャッシュ"),
+    ]
+    for path, label in named:
+        if file_unreadable(path):
+            issues.append({"file": path.name, "label": label})
+    for state in QUEUE_STATES:
+        directory = layout.state_dir(state)
+        if directory.is_dir() and not os.access(str(directory), os.R_OK):
+            issues.append({"file": "queue/" + state,
+                           "label": "キュー (%s)" % state})
+            continue
+        try:
+            paths = sorted(directory.glob("*.json"))
+        except OSError:
+            continue
+        for path in paths:
+            if file_unreadable(path):
+                issues.append({"file": "queue/%s/%s" % (state, path.name),
+                               "label": "ジョブファイル"})
+    preserved = []
+    try:
+        preserved = sorted(
+            p.name for p in layout.var.glob("*.unreadable-*"))
+    except OSError:
+        pass
+    return {
+        "unreadable": issues,
+        "preserved": preserved,
+        "var_writable": layout.var.is_dir()
+        and os.access(str(layout.var), os.W_OK),
+    }
 
 
 # ---------------------------------------------------------------- settings
@@ -140,7 +232,13 @@ class Layout(object):
 def load_settings(layout):
     settings = dict(DEFAULT_SETTINGS)
     if layout.config_path.exists():
-        stored = read_json(layout.config_path)
+        try:
+            stored = read_json(layout.config_path)
+        except PermissionError:
+            # Owned by a previous package user; fall back to
+            # defaults (the file itself is preserved aside on
+            # the next save, see preserve_unreadable).
+            return settings
         if isinstance(stored, dict):
             for key in DEFAULT_SETTINGS:
                 if key in stored:
@@ -181,6 +279,7 @@ def validate_settings(update):
 def save_settings(layout, update):
     settings = load_settings(layout)
     settings.update(validate_settings(update))
+    preserve_unreadable(layout.config_path)
     atomic_write_json(layout.config_path, settings)
     return settings
 
@@ -220,11 +319,18 @@ def verify_password(record, password):
 def load_auth(layout):
     if not layout.auth_path.exists():
         return None
-    record = read_json(layout.auth_path)
+    try:
+        record = read_json(layout.auth_path)
+    except PermissionError:
+        # Previous package user's auth hash: unreadable, so the
+        # Web UI offers first-run password setup again.  The old
+        # file is preserved aside when the new password is saved.
+        return None
     return record if isinstance(record, dict) and "hash_hex" in record else None
 
 
 def save_auth(layout, password):
+    preserve_unreadable(layout.auth_path)
     atomic_write_json(layout.auth_path, hash_password(password), mode=0o600)
 
 

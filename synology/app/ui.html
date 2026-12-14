@@ -155,6 +155,7 @@
           <span id="share-state"></span></span>
       </div>
       <div id="share-help" class="warn hidden" style="margin-top:.6em"></div>
+      <div id="var-help" class="warn hidden" style="margin-top:.6em"></div>
       <p id="global-error" class="err" style="margin:.5em 0 0"></p>
     </section>
 
@@ -216,14 +217,17 @@
     <section class="card">
       <h2>設定</h2>
       <div class="row">
+        <label>保存先共有フォルダ名 <input type="text" id="set-share-name" size="16"></label>
         <label>同時実行数 <input type="number" id="set-concurrency" min="1" max="4" size="3"></label>
         <label>転送タイムアウト秒 (0=無制限) <input type="number" id="set-timeout" min="0" size="7"></label>
         <label><input type="checkbox" id="set-fix-default"> 変換を既定でオン</label>
         <button id="settings-save" class="primary">保存</button>
         <span id="settings-result"></span>
       </div>
-      <p class="note">保存先共有フォルダ名とポートはインストール時の設定です。
-         ポート変更はパッケージ再起動後に反映されます (設定ファイル <code>var/config.json</code>)。</p>
+      <p class="note">保存先共有フォルダ名は通常インストール時に選んだものが入っています。
+         変更した場合は、その共有フォルダへのパッケージ用ユーザーの読み書き権限も
+         DSM 側で確認してください。ポート変更は設定ファイル <code>var/config.json</code>
+         の編集とパッケージ再起動が必要です。</p>
       <h2 style="margin-top:1.2em">パスワード変更</h2>
       <div class="row">
         <input type="password" id="pw-current" placeholder="現在のパスワード" autocomplete="current-password">
@@ -309,8 +313,10 @@ async function refreshStatus() {
     ? '<span class="pill ok"><span class="dot"></span>救出エンジン: 準備完了</span>'
     : '<span class="pill ng"><span class="dot"></span>救出エンジン: 未同梱 (' +
       esc(st.engine.missing.join(", ")) + ')</span>';
+  renderVarHelp(st.var);
   renderCredStatus(st.credentials);
   $("nasne-host").value = st.settings.nasne_host || "";
+  $("set-share-name").value = st.settings.share_name || "";
   $("set-concurrency").value = st.settings.concurrency;
   $("set-timeout").value = st.settings.timeout_sec;
   $("set-fix-default").checked = !!st.settings.fix_default;
@@ -318,7 +324,40 @@ async function refreshStatus() {
   return true;
 }
 
+function renderVarHelp(v) {
+  const box = $("var-help");
+  if (!v || (!v.unreadable.length && !v.preserved.length)) {
+    box.classList.add("hidden");
+    return;
+  }
+  let html = "";
+  if (v.unreadable.length) {
+    html += "<strong>旧バージョンの設定ファイルが読み取れません。</strong> " +
+      "パッケージの実行ユーザーが変わったため、次のファイルは現在の" +
+      "ユーザーでは読めません: " +
+      v.unreadable.map((i) => esc(i.label)).join("、") + "。<br>" +
+      "再登録で復旧できます: 資格情報は credentials.env ファイルから" +
+      "再登録、パスワードは再設定、保存先共有フォルダ名は設定欄で" +
+      "再入力してください。旧ファイルは削除されず、再登録時に " +
+      "<code>*.unreadable-*</code> として退避保存されます。";
+  }
+  if (v.preserved.length) {
+    html += (html ? "<br>" : "") +
+      '<span class="note">退避保存済みの旧ファイル: ' +
+      v.preserved.map(esc).join("、") + "</span>";
+  }
+  box.innerHTML = html;
+  box.classList.remove("hidden");
+}
+
 function renderCredStatus(c) {
+  if (c.unreadable) {
+    $("cred-status").innerHTML =
+      '<span class="err">登録済みの資格情報が読み取れません ' +
+      "(実行ユーザーの変更)。credentials.env から再登録してください。" +
+      "旧ファイルは退避保存され、削除されません。</span>";
+    return;
+  }
   $("cred-status").textContent = c.present
     ? "登録済み (証明書 " + (c.certificate_len ?? "?") + " 桁 / 秘密鍵 " +
       (c.private_key_len ?? "?") + " 桁" +
@@ -483,12 +522,14 @@ async function refreshJobs() {
 $("settings-save").onclick = async () => {
   try {
     await api("POST", "/api/settings", {
+      share_name: $("set-share-name").value.trim(),
       concurrency: Number($("set-concurrency").value),
       timeout_sec: Number($("set-timeout").value),
       fix_default: $("set-fix-default").checked,
       nasne_host: $("nasne-host").value.trim(),
     });
     $("settings-result").innerHTML = '<span class="ok">保存しました</span>';
+    refreshStatus();
   } catch (e) {
     $("settings-result").innerHTML = '<span class="err">' + esc(e.message) + "</span>";
   }

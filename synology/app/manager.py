@@ -381,7 +381,9 @@ class Manager(object):
 
     def credentials_status(self):
         present = self.layout.credentials_path.exists()
-        status = {"present": present, "certificate_len": None, "private_key_len": None}
+        status = {"present": present, "certificate_len": None, "private_key_len": None,
+                  "unreadable": queue_lib.file_unreadable(
+                      self.layout.credentials_path)}
         if present and self.layout.credentials_meta_path.exists():
             try:
                 meta = queue_lib.read_json(self.layout.credentials_meta_path)
@@ -405,6 +407,10 @@ class Manager(object):
             "PYDTCPIP_CERTIFICATE=%s\n"
             "PYDTCPIP_PRIVATE_KEY=%s\n" % (cert, key)
         )
+        # A previous package user's credentials.env is unreadable
+        # and must not be silently overwritten: keep it aside.
+        queue_lib.preserve_unreadable(self.layout.credentials_path)
+        queue_lib.preserve_unreadable(self.layout.credentials_meta_path)
         queue_lib.atomic_write_bytes(
             self.layout.credentials_path, body.encode("utf-8"), mode=0o600
         )
@@ -622,6 +628,7 @@ def make_handler(manager):
                     "credentials": manager.credentials_status(),
                     "job_counts": counts,
                     "settings": manager.settings(),
+                    "var": queue_lib.var_issues(manager.layout),
                 })
                 status.update(manager.share_status())
             return self.send_json(status)

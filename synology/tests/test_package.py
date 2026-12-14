@@ -95,6 +95,63 @@ class QueueLibTest(unittest.TestCase):
         self.assertNotIn("/", name[1:])
 
 
+class UnreadableVarTest(unittest.TestCase):
+    """var/ owned by a previous package user (<=0.1.1 had no
+    privilege username): unreadable files must be detected,
+    preserved aside on re-registration, never silently lost.
+    Simulated with mode 000 (tests do not run as root)."""
+
+    def setUp(self):
+        if os.geteuid() == 0:
+            self.skipTest("root reads regardless of mode")
+        self.tmp = tempfile.TemporaryDirectory()
+        self.layout = Layout(Path(self.tmp.name) / "var")
+        self.layout.ensure_dirs()
+
+    def tearDown(self):
+        for path in Path(self.tmp.name).rglob("*"):
+            try:
+                os.chmod(str(path), 0o700)
+            except OSError:
+                pass
+        self.tmp.cleanup()
+
+    def _make_unreadable(self, path, data=b"old"):
+        path.write_bytes(data)
+        os.chmod(str(path), 0o000)
+
+    def test_unreadable_config_auth_credentials_recovery(self):
+        self._make_unreadable(self.layout.config_path, b"{\"share_name\": \"DTV\"}")
+        self._make_unreadable(self.layout.auth_path)
+        self._make_unreadable(self.layout.credentials_path)
+        # Loads fall back instead of crashing the manager.
+        self.assertEqual(queue_lib.load_settings(self.layout)["share_name"],
+                         queue_lib.DEFAULT_SHARE_NAME)
+        self.assertIsNone(queue_lib.load_auth(self.layout))
+        issues = queue_lib.var_issues(self.layout)
+        files = [i["file"] for i in issues["unreadable"]]
+        self.assertIn("config.json", files)
+        self.assertIn("auth.json", files)
+        self.assertIn("credentials.env", files)
+        # Saving replacements preserves the old files aside.
+        queue_lib.save_settings(self.layout, {"share_name": "DTV"})
+        queue_lib.save_auth(self.layout, "password123")
+        preserved = sorted(
+            p.name for p in self.layout.var.glob("*.unreadable-*"))
+        self.assertEqual(len(preserved), 2)
+        self.assertTrue(any(n.startswith("config.json.unreadable-")
+                            for n in preserved))
+        self.assertTrue(any(n.startswith("auth.json.unreadable-")
+                            for n in preserved))
+        # New values are live; credentials still flagged until
+        # re-registered (manager preserves it then).
+        self.assertEqual(queue_lib.load_settings(self.layout)["share_name"],
+                         "DTV")
+        self.assertIsNotNone(queue_lib.load_auth(self.layout))
+        self.assertTrue(queue_lib.file_unreadable(
+            self.layout.credentials_path))
+
+
 class ManagerIntegrationTest(unittest.TestCase):
     """End-to-end: manager subprocess + dummy engine."""
 
@@ -495,14 +552,14 @@ class BuildSpkTest(unittest.TestCase):
             self.assertEqual(priv["username"], "sc-nasne-rescue")
             self.assertEqual(priv["groupname"], "sc-nasne-rescue")
             self.assertNotIn("@@", privilege)
-            # postupgrade is the only root ctrl-script; it absorbs
-            # the package-user rename by chowning var/.
-            self.assertEqual(
-                priv["ctrl-script"],
-                [{"action": "postupgrade", "run-as": "root"}])
-            self.assertIn('chown -R "sc-nasne-rescue', postupgrade)
+            # No root anywhere: DSM 7 refuses to install an
+            # unsigned package whose ctrl-scripts ask for root
+            # (v0.1.2 postupgrade was rejected on DS216j).
+            self.assertNotIn("ctrl-script", priv)
+            self.assertNotIn("root", privilege)
+            self.assertNotRegex(postupgrade, r"(?m)^\s*chown\s")
             self.assertNotIn("@@", postupgrade)
-            self.assertIn('version="0.1.2-0003"', info)
+            self.assertIn('version="0.1.3-0004"', info)
             import io
             with tarfile.open(fileobj=io.BytesIO(package_tgz),
                               mode="r:gz") as tar:
