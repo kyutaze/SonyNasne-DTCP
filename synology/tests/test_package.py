@@ -59,6 +59,18 @@ class QueueLibTest(unittest.TestCase):
             queue_lib.save_settings(self.layout, {"concurrency": 99})
         with self.assertRaises(ValueError):
             queue_lib.save_settings(self.layout, {"port": 80})
+        # share_subdir: relative path inside the share (the wizard
+        # presets the installing user's name under "homes")
+        settings = queue_lib.save_settings(
+            self.layout, {"share_name": "homes", "share_subdir": "alice"})
+        self.assertEqual(settings["share_subdir"], "alice")
+        settings = queue_lib.save_settings(
+            self.layout, {"share_subdir": ""})
+        self.assertEqual(settings["share_subdir"], "")
+        for bad in ("../etc", "a/../b", "a//b", "."):
+            with self.assertRaises(ValueError):
+                queue_lib.save_settings(
+                    self.layout, {"share_subdir": bad})
 
     def test_auth_hash_verify(self):
         queue_lib.save_auth(self.layout, "correct horse battery")
@@ -557,6 +569,16 @@ class ShareDirTest(unittest.TestCase):
                 queue_lib.save_settings(mgr.layout, {"share_name": "DTV"})
                 self.assertEqual(mgr.share_dir(), shares / "DTV")
                 self.assertTrue(mgr.share_dir().is_dir())
+                # homes/<username> default (Issue #5): the subfolder
+                # part is appended to the share path
+                (shares / "homes" / "alice").mkdir(parents=True)
+                queue_lib.save_settings(
+                    mgr.layout,
+                    {"share_name": "homes", "share_subdir": "alice"})
+                self.assertEqual(
+                    mgr.share_dir(), shares / "homes" / "alice")
+                self.assertEqual(
+                    mgr.share_status()["share_subdir"], "alice")
             finally:
                 if old is None:
                     del os.environ["NASNE_RESCUE_SHARES"]
@@ -653,12 +675,17 @@ class BuildSpkTest(unittest.TestCase):
             self.assertIn('checksum="', info)
             self.assertIn('displayname="nasne 録画吸い出し機"', info)
             # wizard script is executable, offers existing-share
-            # selection with no preset folder name
+            # selection preset to homes/<installing user> when the
+            # user home service is on (Issue #5: an empty field
+            # caught browser autofill and created a shared folder
+            # named after the user), with a subfolder field for
+            # the part data-share cannot express
             self.assertTrue(wizard.mode & 0o111)
             self.assertIn("wizard_share_name", wizard_text)
             self.assertIn("combobox", wizard_text)
-            self.assertNotIn("defaultValue", wizard_text.split(
-                "wizard_share_name")[1].split("wizard_admin_password")[0])
+            self.assertIn("wizard_share_subdir", wizard_text)
+            self.assertIn("SYNOPKG_USERNAME", wizard_text)
+            self.assertIn("defaultValue", wizard_text)
             self.assertNotIn("@@", wizard_text)
             # data-share grant follows the wizard answer
             self.assertIn("{{wizard_share_name}}", resource)
@@ -686,7 +713,7 @@ class BuildSpkTest(unittest.TestCase):
             self.assertIn("manager.fallback.log", start_script)
             self.assertIn("/dev/null", start_script)
             self.assertNotIn("@@", start_script)
-            self.assertIn('version="0.5.0-0011"', info)
+            self.assertIn('version="0.5.1-0012"', info)
             import io
             with tarfile.open(fileobj=io.BytesIO(package_tgz),
                               mode="r:gz") as tar:

@@ -31,6 +31,11 @@ def main():
     share_name = (os.environ.get("wizard_share_name") or "").strip()
     if share_name:
         update["share_name"] = share_name
+    # Present (possibly empty) only when the install wizard ran;
+    # on upgrade the key is absent and the stored value is kept.
+    if "wizard_share_subdir" in os.environ:
+        update["share_subdir"] = (
+            os.environ.get("wizard_share_subdir") or "").strip().strip("/")
     nasne_host = (os.environ.get("wizard_nasne_host") or "").strip()
     if nasne_host:
         update["nasne_host"] = nasne_host
