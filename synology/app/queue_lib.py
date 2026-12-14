@@ -219,11 +219,28 @@ def var_issues(layout):
             p.name for p in layout.var.glob("*.unreadable-*"))
     except OSError:
         pass
+    var_writable = layout.var.is_dir() \
+        and os.access(str(layout.var), os.W_OK)
+    # var/ is a symlink (/var/packages/<pkg>/var ->
+    # /volumeX/@appdata/<pkg>); chown -R on the symlink path does
+    # not traverse into it, so guidance must name the real path.
+    var_real = os.path.realpath(str(layout.var))
+    try:
+        import pwd
+        run_user = pwd.getpwuid(os.geteuid()).pw_name
+    except Exception:
+        run_user = "sc-nasne-rescue"
+    chown_command = None
+    if issues or not var_writable:
+        chown_command = ("sudo chown -R %s:%s %s"
+                         % (run_user, run_user, var_real))
     return {
         "unreadable": issues,
         "preserved": preserved,
-        "var_writable": layout.var.is_dir()
-        and os.access(str(layout.var), os.W_OK),
+        "var_writable": var_writable,
+        "var_realpath": var_real,
+        "run_user": run_user,
+        "chown_command": chown_command,
     }
 
 
@@ -340,7 +357,8 @@ def new_job_id():
     return "%s-%s" % (datetime.now().strftime("%Y%m%d%H%M%S"), secrets.token_hex(4))
 
 
-def create_job(layout, recording, fix=False, force=False):
+def create_job(layout, recording, fix=False, force=False,
+               host="", server=None):
     """Create a queued job for one recording dict from the listing."""
     job_id = new_job_id()
     job = {
@@ -360,6 +378,12 @@ def create_job(layout, recording, fix=False, force=False):
             "size": recording_size(recording),
         },
         "options": {"fix": bool(fix), "force": bool(force)},
+        # Target unit pinned at enqueue time (multiple nasne on
+        # one LAN): the worker connects to this host, not to
+        # whatever discovery/settings would pick later.  Empty
+        # host keeps the legacy discovery/settings behaviour.
+        "host": (host or "").strip(),
+        "server": server or None,
         "progress": {
             "bytes_done": 0,
             "bytes_total": recording_size(recording),

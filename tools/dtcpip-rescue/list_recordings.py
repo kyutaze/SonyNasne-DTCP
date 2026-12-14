@@ -121,17 +121,43 @@ def location_for_host(host: str) -> str:
 
 
 def server_dump(server) -> dict:
+    from urllib.parse import urlparse
+    location = server.description.location
     return {
         'friendly_name': server.description.friendly_name,
         'manufacturer': server.description.manufacturer,
         'model_name': server.description.model_name,
         'profile': server.profile.name,
-        'location': server.description.location,
+        'location': location,
+        # host:port form accepted by --host, so a discovered unit
+        # can be pinned for listing/fetch without re-discovery.
+        'host': urlparse(location).netloc,
     }
 
 
-async def run(timeout: float, host: str | None, probe: bool = False) -> int:
+def nasne_servers(servers) -> list:
+    """Discovered units usable as rescue targets (sie_nasne).
+
+    Falls back to every discovered server when none matches the
+    profile, mirroring the single-unit selection rule.
+    """
+    matched = [s for s in servers if s.profile.name == 'sie_nasne']
+    return matched or list(servers)
+
+
+async def run(timeout: float, host: str | None, probe: bool = False,
+              discover: bool = False) -> int:
     async with DLNAClient() as dlna:
+        if discover:
+            # List every discovered nasne so the caller can let the
+            # user pick the target unit (multiple units on one LAN).
+            servers = await dlna.discover(timeout=timeout, port=57000)
+            json.dump(
+                {'servers': [server_dump(s) for s in nasne_servers(servers)]},
+                sys.stdout, ensure_ascii=False, indent=2)
+            sys.stdout.write('\n')
+            return 0
+        discovered = []
         if host:
             # Manual registration: fetch the description directly instead
             # of SSDP discovery (multicast does not cross routed paths).
@@ -142,6 +168,7 @@ async def run(timeout: float, host: str | None, probe: bool = False) -> int:
                 return 1
         else:
             servers = await dlna.discover(timeout=timeout, port=57000)
+            discovered = [server_dump(s) for s in nasne_servers(servers)]
             if not servers:
                 print('no media servers found', file=sys.stderr)
                 return 1
@@ -162,6 +189,9 @@ async def run(timeout: float, host: str | None, probe: bool = False) -> int:
         recordings = await collect_recordings(server)
         result = {
             'server': server_dump(server),
+            # All discovered units (just the chosen one for manual
+            # --host), so UIs can offer switching between units.
+            'servers': discovered or [server_dump(server)],
             'recordings': [recording_dump(recording) for recording in recordings],
         }
     json.dump(result, sys.stdout, ensure_ascii=False, indent=2)
@@ -179,6 +209,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(description='List recordings on the nasne (no credentials).')
     parser.add_argument('--timeout', type=float, default=5.0, help='SSDP discovery timeout in seconds')
     parser.add_argument(
+        '--discover',
+        action='store_true',
+        help='List every discovered nasne as JSON and exit '
+        '(no browsing); for choosing among multiple units',
+    )
+    parser.add_argument(
         '--probe',
         action='store_true',
         help='Connection check only: locate the recorder and print its '
@@ -192,7 +228,8 @@ def main() -> int:
         'device description URL. Defaults to $RESCUE_HOST.',
     )
     args = parser.parse_args()
-    return asyncio.run(run(args.timeout, args.host, probe=args.probe))
+    return asyncio.run(run(args.timeout, args.host, probe=args.probe,
+                           discover=args.discover))
 
 
 if __name__ == '__main__':

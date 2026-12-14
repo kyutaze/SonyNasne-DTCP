@@ -4,8 +4,26 @@
 
 . "$(dirname "$0")/common.sh"
 
-PID_FILE="${PKG_VAR}/manager.pid"
-LOG_FILE="${PKG_VAR}/manager.log"
+# The runtime user is fixed as sc-nasne-rescue (conf/privilege
+# "username"); do not rename it.  A rename orphans var/ under the
+# old owner (seen on DS216j: <=0.1.1 ran as "nasne-rescue", and
+# manager.log became unwritable, which must not block startup).
+# Pick a writable log/pid location deterministically so start,
+# stop and status agree: var/ first, /tmp as the last resort.
+if [ -w "${PKG_VAR}" ]; then
+    PID_FILE="${PKG_VAR}/manager.pid"
+else
+    PID_FILE="/tmp/${PKG_NAME}-manager.pid"
+fi
+if [ ! -e "${PKG_VAR}/manager.log" ] && [ -w "${PKG_VAR}" ]; then
+    LOG_FILE="${PKG_VAR}/manager.log"
+elif [ -w "${PKG_VAR}/manager.log" ]; then
+    LOG_FILE="${PKG_VAR}/manager.log"
+elif [ -w "${PKG_VAR}" ]; then
+    LOG_FILE="${PKG_VAR}/manager.fallback.log"
+else
+    LOG_FILE="/tmp/${PKG_NAME}-manager.log"
+fi
 
 is_running() {
     [ -f "${PID_FILE}" ] || return 1
@@ -19,10 +37,15 @@ start_service() {
     fi
     mkdir -p "${PKG_VAR}/queue/queued" "${PKG_VAR}/queue/running" \
              "${PKG_VAR}/queue/done" "${PKG_VAR}/queue/failed" \
-             "${PKG_VAR}/logs" "${PKG_VAR}/engine-data"
+             "${PKG_VAR}/logs" "${PKG_VAR}/engine-data" 2>/dev/null
+    # A log that cannot be opened must not stop the manager:
+    # fall back to /dev/null rather than failing the start.
+    if ! ( >> "${LOG_FILE}" ) 2>/dev/null; then
+        LOG_FILE="/dev/null"
+    fi
     nohup "${PKG_PYTHON}" "${PKG_DEST}/app/manager.py" \
         >> "${LOG_FILE}" 2>&1 < /dev/null &
-    echo $! > "${PID_FILE}"
+    echo $! > "${PID_FILE}" 2>/dev/null
     # Give the manager a moment to bind; report failure if it died.
     sleep 2
     if is_running; then

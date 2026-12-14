@@ -68,6 +68,34 @@ Web UI の保存先表示が「書き込めません」の場合は、DSM の
 読み取り/書き込みを手動で付与する (UI にも同じ案内が出る)。
 一覧取得と nasne 自動発見は保存先権限なしでも動作する。
 
+### 実行ユーザーと var/ の所有者
+
+実行ユーザーは `sc-nasne-rescue` で固定であり、今後変更しない
+(`conf/privilege` の `username`)。キュー・設定・資格情報は
+このユーザー所有で `var/` (実体は
+`/volumeX/@appdata/nasne-rescue`、`/var/packages/nasne-rescue/var`
+は symlink) に置かれるため、ユーザー名を変えると既存ファイルが
+旧ユーザー所有のまま取り残される (0.1.1 以前は `nasne-rescue`
+で動作しており、0.1.3 への更新時にこの問題で起動に失敗した)。
+
+万一ユーザー名変更を伴う移行が必要になった場合の吸収手順:
+
+1. マネージャはログ・PID ファイルを書ける場所へフォールバック
+   して起動を優先する (起動失敗にはならない)。
+2. Web UI のバナーが、実体パスを指定した所有者修正コマンドを
+   案内する。SSH で実行してパッケージを再起動すれば、設定・
+   資格情報をそのまま引き継げる:
+
+   ```bash
+   sudo chown -R sc-nasne-rescue:sc-nasne-rescue /volumeX/@appdata/nasne-rescue
+   sudo synopkg restart nasne-rescue
+   ```
+
+   `chown -R` を symlink パス (`/var/packages/nasne-rescue/var`)
+   に向けても中身は辿られないため、必ず実体パスを指定する。
+3. chown しない場合も、読めないファイルは削除されず
+   `*.unreadable-*` として退避保存され、再登録で復旧できる。
+
 アンインストールしても共有フォルダと救出済みファイルは残る。
 キュー・設定・登録済み資格情報は削除される。
 

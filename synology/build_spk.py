@@ -43,7 +43,16 @@ DISPLAY_NAME = "nasne 録画吸い出し機"
 PORT = 28580
 APP_ID = "com.markun.nasne-rescue"
 MAINTAINER = "markun"
-DEFAULT_VERSION = "0.1.3-0004"
+DEFAULT_VERSION = "0.1.4-0005"
+# The runtime user is sc-nasne-rescue (conf/privilege "username"
+# = "sc-" + PACKAGE) and must never be renamed: var/ files are
+# owned by it, and a rename orphans them under the old owner
+# (<=0.1.1 ran as "nasne-rescue"; the 0.1.3 upgrade then failed
+# to start on DS216j because manager.log was unwritable).
+# If a rename ever becomes unavoidable, ship the migration
+# guidance with it: the manager starts anyway (log/pid fall
+# back), and the Web UI banner shows the realpath chown command
+# (see queue_lib.var_issues / README).
 
 # INFO arch value: DSM wants the platform list of the generic
 # toolchain (TC_ARCH in spksrc toolchain/syno-<arch>-7.1/Makefile),

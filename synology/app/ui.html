@@ -190,7 +190,14 @@
           <input type="text" id="nasne-host" size="24" placeholder="192.168.x.x">
         </label>
         <button id="list-fetch" class="primary">一覧を取得</button>
+        <button id="discover">nasne を探す</button>
         <span id="list-info" class="note"></span>
+      </div>
+      <div class="row hidden" id="server-row">
+        <label>対象 nasne
+          <select id="nasne-select"></select>
+        </label>
+        <span class="note">複数台見つかりました。救出元を選んでください。</span>
       </div>
       <div class="row">
         <label><input type="checkbox" id="opt-fix"> 番組情報を読める TS に変換する (fixed/ へ)</label>
@@ -243,6 +250,46 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
 let recordings = [];
+let currentServer = null;
+let discoveredServers = [];
+
+function serverLabel(s) {
+  const name = s.friendly_name || s.name || s.model_name || "nasne";
+  return name + (s.host ? " (" + s.host + ")" : "");
+}
+function renderServers(servers, current) {
+  discoveredServers = servers || [];
+  currentServer = current || null;
+  const row = $("server-row"), sel = $("nasne-select");
+  if (discoveredServers.length < 2) { row.classList.add("hidden"); return; }
+  sel.innerHTML = discoveredServers.map((s, i) =>
+    "<option value='" + i + "'>" + esc(serverLabel(s)) + "</option>").join("");
+  const idx = discoveredServers.findIndex((s) =>
+    currentServer && s.host && s.host === currentServer.host);
+  if (idx >= 0) sel.value = String(idx);
+  row.classList.remove("hidden");
+}
+$("nasne-select").onchange = async () => {
+  const s = discoveredServers[Number($("nasne-select").value)];
+  if (!s) return;
+  $("nasne-host").value = s.host || "";
+  $("list-fetch").click();
+};
+$("discover").onclick = async () => {
+  $("list-info").textContent = "探索中…";
+  try {
+    const data = await api("GET", "/api/servers");
+    renderServers(data.servers || [], currentServer);
+    $("list-info").textContent =
+      (data.servers || []).length + " 台見つかりました";
+    if ((data.servers || []).length === 1) {
+      $("nasne-host").value = data.servers[0].host || "";
+    }
+  } catch (e) {
+    $("list-info").textContent = "";
+    $("global-error").textContent = "nasne の探索に失敗: " + e.message;
+  }
+};
 let authConfigured = true;
 
 async function api(method, path, body) {
@@ -326,7 +373,8 @@ async function refreshStatus() {
 
 function renderVarHelp(v) {
   const box = $("var-help");
-  if (!v || (!v.unreadable.length && !v.preserved.length)) {
+  if (!v || (!v.unreadable.length && !v.preserved.length &&
+             v.var_writable !== false)) {
     box.classList.add("hidden");
     return;
   }
@@ -340,6 +388,14 @@ function renderVarHelp(v) {
       "再登録、パスワードは再設定、保存先共有フォルダ名は設定欄で" +
       "再入力してください。旧ファイルは削除されず、再登録時に " +
       "<code>*.unreadable-*</code> として退避保存されます。";
+  }
+  if (v.chown_command) {
+    html += (html ? "<br>" : "") +
+      "所有者を直すと設定・資格情報をそのまま引き継げます。" +
+      "NAS に SSH して次を実行し、パッケージを再起動してください" +
+      "(var は symlink のため実体パスを指定します):<br>" +
+      "<code>" + esc(v.chown_command) + "</code><br>" +
+      "<code>sudo synopkg restart nasne-rescue</code>";
   }
   if (v.preserved.length) {
     html += (html ? "<br>" : "") +
@@ -419,8 +475,11 @@ $("cred-delete").onclick = async () => {
 function renderRecordings(listing) {
   recordings = listing.recordings || [];
   const server = listing.server || {};
+  renderServers(listing.servers || (server.host ? [server] : []), server);
   $("list-info").textContent =
-    (server.name ? server.name + " / " : "") + recordings.length + " 件" +
+    ((server.friendly_name || server.name) ?
+      (server.friendly_name || server.name) + " / " : "") +
+    recordings.length + " 件" +
     (listing._fetched_at ? " (" + listing._fetched_at + " 取得)" : "");
   const tbody = $("recordings").querySelector("tbody");
   tbody.innerHTML = recordings.map((r, i) => {
@@ -463,6 +522,9 @@ $("enqueue").onclick = async () => {
       recordings: selected,
       fix: $("opt-fix").checked,
       force: $("opt-force").checked,
+      host: $("nasne-host").value.trim() ||
+        (currentServer && currentServer.host) || "",
+      server: currentServer,
     });
     $("global-error").textContent = "";
     alert(res.created.length + " 件をキューに追加しました");
@@ -503,7 +565,11 @@ async function refreshJobs() {
     return "<tr><td><span class='badge " + esc(j.status) + "'>" +
       esc(STATUS_LABEL[j.status] || j.status) + "</span></td>" +
       "<td>" + esc(j.recording ? j.recording.title : "") +
-      "<br><span class='note'>" + esc(j.created_at || "") + "</span></td>" +
+      "<br><span class='note'>" + esc(j.created_at || "") +
+      ((j.server && (j.server.friendly_name || j.server.name)) || j.host ?
+        " / " + esc((j.server &&
+          (j.server.friendly_name || j.server.name)) || j.host) : "") +
+      "</span></td>" +
       "<td>" + progress + "</td><td>" + detail + "</td><td>" + actions + "</td></tr>";
   }).join("") || "<tr><td colspan='5' class='note'>ジョブはありません</td></tr>";
   tbody.querySelectorAll("[data-delete]").forEach((b) => b.onclick = async () => {

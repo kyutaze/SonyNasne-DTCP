@@ -129,6 +129,12 @@ class UnreadableVarTest(unittest.TestCase):
                          queue_lib.DEFAULT_SHARE_NAME)
         self.assertIsNone(queue_lib.load_auth(self.layout))
         issues = queue_lib.var_issues(self.layout)
+        # Banner guidance names the real path (var is a symlink
+        # on DSM; chown -R on the symlink does not traverse).
+        self.assertTrue(issues["chown_command"].startswith(
+            "sudo chown -R "))
+        self.assertIn(os.path.realpath(str(self.layout.var)),
+                      issues["chown_command"])
         files = [i["file"] for i in issues["unreadable"]]
         self.assertIn("config.json", files)
         self.assertIn("auth.json", files)
@@ -356,6 +362,35 @@ class ManagerIntegrationTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertTrue((self.share / "rec1-Test Show One.ts").exists())
 
+    def test_03b_multiple_nasne_selection(self):
+        # Discovery lists every unit for the picker.
+        status, data = self.request("GET", "/api/servers")
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            [s["friendly_name"] for s in data["servers"]],
+            ["dummy-nasne-1", "dummy-nasne-2"])
+        # Listing pinned to the second unit reports both units.
+        status, listing = self.request(
+            "GET", "/api/recordings?host=192.168.11.3")
+        self.assertEqual(status, 200)
+        self.assertEqual(listing["server"]["friendly_name"],
+                         "dummy-nasne-2")
+        self.assertEqual(len(listing["servers"]), 2)
+        # Jobs pin the chosen unit; the worker must use it even
+        # if the settings host points elsewhere.
+        rec = listing["recordings"][0]
+        status, data = self.request("POST", "/api/jobs", {
+            "recordings": [rec],
+            "host": listing["server"]["host"],
+            "server": listing["server"],
+        })
+        self.assertEqual(status, 200)
+        job = self.wait_job(data["created"][0], {"done", "failed"})
+        self.assertEqual(job["host"], "192.168.11.3:58888")
+        self.assertEqual(job["server"]["friendly_name"],
+                         "dummy-nasne-2")
+        self.assertEqual(job["status"], "done", job)
+
     def test_04_cancel_running_job(self):
         _, listing = self.request("GET", "/api/recordings?cached=1")
         slow = next(r for r in listing["recordings"]
@@ -385,6 +420,28 @@ class ManagerIntegrationTest(unittest.TestCase):
         status, _ = self.request("POST", "/api/settings",
                                  {"concurrency": 99})
         self.assertEqual(status, 400)
+
+
+class WorkerHostTest(unittest.TestCase):
+    def test_job_host_wins_over_settings(self):
+        import worker as worker_mod
+        with tempfile.TemporaryDirectory() as tmp:
+            layout = Layout(Path(tmp) / "var")
+            layout.ensure_dirs()
+            job = queue_lib.create_job(
+                layout, {"id": "x", "content_id": "rec1",
+                         "title": "T"},
+                host="192.168.11.3:58888",
+                server={"friendly_name": "dummy-nasne-2"})
+            self.assertEqual(job["host"], "192.168.11.3:58888")
+            w = worker_mod.Worker(
+                layout, job, Path(tmp), Path(tmp),
+                {"nasne_host": "192.168.11.2"})
+            command, _ = w.build_command()
+            self.assertIn("--host", command)
+            self.assertEqual(
+                command[command.index("--host") + 1],
+                "192.168.11.3:58888")
 
 
 class RecoveryTest(unittest.TestCase):
@@ -514,6 +571,8 @@ class BuildSpkTest(unittest.TestCase):
                 privilege = tar.extractfile("conf/privilege").read().decode()
                 postupgrade = tar.extractfile(
                     "scripts/postupgrade").read().decode()
+                start_script = tar.extractfile(
+                    "scripts/start-stop-status").read().decode()
             for expected in ("INFO", "PACKAGE_ICON.PNG",
                              "PACKAGE_ICON_256.PNG", "package.tgz",
                              "scripts/start-stop-status",
@@ -559,7 +618,13 @@ class BuildSpkTest(unittest.TestCase):
             self.assertNotIn("root", privilege)
             self.assertNotRegex(postupgrade, r"(?m)^\s*chown\s")
             self.assertNotIn("@@", postupgrade)
-            self.assertIn('version="0.1.3-0004"', info)
+            # An unwritable manager.log (var/ owned by a previous
+            # package user) must not block startup: the start
+            # script falls back to another log location.
+            self.assertIn("manager.fallback.log", start_script)
+            self.assertIn("/dev/null", start_script)
+            self.assertNotIn("@@", start_script)
+            self.assertIn('version="0.1.4-0005"', info)
             import io
             with tarfile.open(fileobj=io.BytesIO(package_tgz),
                               mode="r:gz") as tar:

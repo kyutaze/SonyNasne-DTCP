@@ -72,7 +72,8 @@ class Worker(object):
             "--out-dir", str(self.share_dir),
             "--logs-dir", str(self.layout.logs_dir),
         ]
-        host = (self.settings.get("nasne_host") or "").strip()
+        host = (self.job.get("host")
+                or self.settings.get("nasne_host") or "").strip()
         if host:
             args += ["--host", host]
 

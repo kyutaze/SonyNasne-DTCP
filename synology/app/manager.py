@@ -369,6 +369,55 @@ class Manager(object):
             queue_lib.atomic_write_json(self.layout.listing_path, listing)
             return listing
 
+    def discover_servers(self):
+        """Run rescue.py discover; return {'servers': [...]}.
+
+        Lets the UI list every nasne on the LAN so the user can
+        pick the target unit when several are present.
+        """
+        with self.listing_lock:
+            self.layout.listing_out_dir.mkdir(parents=True, exist_ok=True)
+            override = os.environ.get("NASNE_RESCUE_RESCUE_CMD")
+            args = [
+                "discover",
+                "--credentials", str(self.layout.credentials_path),
+                "--data-dir", str(self.layout.engine_data_dir),
+                "--out-dir", str(self.layout.listing_out_dir),
+                "--logs-dir", str(self.layout.logs_dir),
+            ]
+            if override:
+                command = json.loads(override) + args
+                env = self.child_env()
+            else:
+                python = self.bundled_python()
+                if python is None:
+                    raise RuntimeError(
+                        "同梱 Python がありません (骨格パッケージ)。救出エンジンを含む .spk が必要です"
+                    )
+                command = [str(python), str(APP_DIR / "rescue" / "rescue.py")] + args
+                env = self.child_env()
+                for key in list(env):
+                    if key.startswith("PYDTCPIP_"):
+                        del env[key]
+                env["PYDTCPIP_PYTHON"] = str(python)
+                wrapper = self.target_dir / "bin" / "pydtcpip"
+                if wrapper.exists():
+                    env["PYDTCPIP_BIN"] = str(wrapper)
+            env["PYTHONUTF8"] = "1"
+            env["PYTHONIOENCODING"] = "utf-8"
+            proc = subprocess.run(
+                command, capture_output=True, env=env,
+                timeout=LISTING_TIMEOUT_SEC,
+            )
+            stdout = proc.stdout.decode("utf-8", errors="replace")
+            stderr = proc.stderr.decode("utf-8", errors="replace")
+            if proc.returncode != 0:
+                lines = [l for l in stderr.strip().splitlines() if l.strip()]
+                raise RuntimeError(
+                    lines[-1] if lines else "nasne の発見に失敗しました (exit %s)" % proc.returncode
+                )
+            return json.loads(stdout)
+
     def cached_listing(self):
         if self.layout.listing_path.exists():
             try:
@@ -583,6 +632,13 @@ def make_handler(manager):
                         return self.send_json(manager.fetch_listing(host))
                     except Exception as exc:
                         return self.send_error_json(str(exc), status=502)
+                if path == "/api/servers":
+                    if not self.require_auth():
+                        return
+                    try:
+                        return self.send_json(manager.discover_servers())
+                    except Exception as exc:
+                        return self.send_error_json(str(exc), status=502)
                 if path == "/api/credentials":
                     if self.require_auth():
                         return self.send_json(manager.credentials_status())
@@ -759,6 +815,19 @@ def make_handler(manager):
             fix = body.get("fix")
             if fix is None:
                 fix = settings.get("fix_default", False)
+            # Pin the target unit into each job: explicit body
+            # host/server wins, else the unit the cached listing
+            # came from.  Empty keeps discovery at fetch time.
+            host = (body.get("host") or "").strip()
+            server = body.get("server") if isinstance(
+                body.get("server"), dict) else None
+            if not host:
+                listing = manager.cached_listing() or {}
+                host = (listing.get("_host") or "").strip()
+                if not server and isinstance(listing.get("server"), dict):
+                    server = listing["server"]
+                if not host and server:
+                    host = (server.get("host") or "").strip()
             created = []
             for recording in recordings:
                 if not recording.get("content_id") and not recording.get("id"):
@@ -766,6 +835,7 @@ def make_handler(manager):
                 job = queue_lib.create_job(
                     manager.layout, recording,
                     fix=bool(fix), force=bool(body.get("force")),
+                    host=host, server=server,
                 )
                 created.append(job["id"])
             return self.send_json({"created": created})

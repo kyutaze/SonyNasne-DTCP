@@ -38,6 +38,18 @@ RECORDINGS = [
 ]
 
 
+SERVERS = [
+    {"friendly_name": "dummy-nasne-1", "name": "dummy-nasne-1",
+     "model_name": "CECH-ZNR2J", "profile": "sie_nasne",
+     "location": "http://192.168.11.2:58888/",
+     "host": "192.168.11.2:58888"},
+    {"friendly_name": "dummy-nasne-2", "name": "dummy-nasne-2",
+     "model_name": "CUHJ-15004", "profile": "sie_nasne",
+     "location": "http://192.168.11.3:58888/",
+     "host": "192.168.11.3:58888"},
+]
+
+
 def filename(recording):
     return "%s-%s.ts" % (recording["content_id"], recording["title"])
 
@@ -56,6 +68,10 @@ def main(argv):
             opts[args[i]] = True
             i += 1
 
+    if command == "discover":
+        print(json.dumps({"servers": SERVERS}))
+        return 0
+
     if command == "list":
         # Real rescue.py saves the listing under <out-dir>/listings/;
         # mimic that so tests catch an --out-dir the manager cannot
@@ -63,8 +79,13 @@ def main(argv):
         listings = Path(opts["--out-dir"]) / "listings"
         listings.mkdir(parents=True, exist_ok=True)
         (listings / "dummy.json").write_text("{}")
+        host = opts.get("--host") or ""
+        server = next(
+            (s for s in SERVERS if host and host in s["host"]),
+            SERVERS[0])
         print(json.dumps({
-            "server": {"name": "dummy-nasne", "location": "http://dummy/"},
+            "server": server,
+            "servers": SERVERS,
             "recordings": RECORDINGS,
         }))
         return 0

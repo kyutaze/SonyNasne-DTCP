@@ -230,10 +230,13 @@ def _pydtcpip_python_or_exit(config: Config) -> Path:
     return python
 
 
-def _list_command(config: Config, python: Path, probe: bool = False) -> list[str]:
+def _list_command(config: Config, python: Path, probe: bool = False,
+                  discover: bool = False) -> list[str]:
     command = [str(python), str(LIST_SCRIPT)]
     if probe:
         command.append('--probe')
+    if discover:
+        command.append('--discover')
     if config.host:
         command += ['--host', config.host]
     return command
@@ -257,6 +260,20 @@ def run_listing(config: Config) -> dict:
     path = config.listings_dir / f'{stamp()}.json'
     path.write_text(proc.stdout, encoding='utf-8')
     return listing
+
+
+def discover_servers(config: Config) -> dict:
+    """List every discovered nasne (for choosing among units)."""
+    python = _pydtcpip_python_or_exit(config)
+    proc = subprocess.run(
+        _list_command(config, python, discover=True),
+        capture_output=True, encoding='utf-8', errors='replace',
+        env=child_env(),
+    )
+    if proc.returncode != 0:
+        lines = [line for line in proc.stderr.strip().splitlines() if line.strip()]
+        raise SystemExit(lines[-1] if lines else f'discover failed (exit {proc.returncode})')
+    return json.loads(proc.stdout)
 
 
 def probe_server(config: Config) -> dict:
@@ -509,6 +526,10 @@ def main() -> int:
     list_parser = sub.add_parser('list', help='List current recordings as JSON (no credentials).')
     add_common_options(list_parser)
 
+    discover_parser = sub.add_parser(
+        'discover', help='List discovered nasne units as JSON (no credentials).')
+    add_common_options(discover_parser)
+
     fetch_parser = sub.add_parser('fetch', help='Fetch one recording by ID.')
     fetch_parser.add_argument('--id', required=True, help='Recording ID from `list`')
     fetch_parser.add_argument('--force', action='store_true', help='Refetch even if already saved')
@@ -545,6 +566,10 @@ def main() -> int:
         pydtcpip_home=args.pydtcpip_home,
         host=args.host,
     )
+
+    if args.command == 'discover':
+        print(json.dumps(discover_servers(config), ensure_ascii=False, indent=2))
+        return 0
 
     if args.command == 'list':
         listing = run_listing(config)
