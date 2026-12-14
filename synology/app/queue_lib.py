@@ -47,7 +47,7 @@ DEFAULT_PORT = 28580
 # (normally the install wizard always sets the chosen folder).
 DEFAULT_SHARE_NAME = "nasne-rescue"
 APP_ID = "com.markun.nasne-rescue"
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 
 QUEUE_STATES = ("queued", "running", "done", "failed")
 

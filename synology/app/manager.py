@@ -39,6 +39,36 @@ MAX_ATTEMPTS = 3
 SESSION_TTL_SEC = 12 * 3600
 LISTING_TIMEOUT_SEC = 180
 
+CREDENTIAL_ENV_KEYS = ("PYDTCPIP_CERTIFICATE", "PYDTCPIP_PRIVATE_KEY")
+
+
+def parse_credentials_env(text):
+    """Extract the known keys from credentials.env text.
+
+    Tolerates comments, blank lines, an ``export`` prefix and
+    single/double quotes around values, like the torne mobile HB
+    import.  Unknown keys are ignored.
+    """
+    values = {}
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[len("export "):].lstrip()
+        key, sep, value = line.partition("=")
+        if not sep:
+            continue
+        key = key.strip()
+        if key not in CREDENTIAL_ENV_KEYS:
+            continue
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        values[key] = value
+    return values
+
+
 ENGINE_MODULES = [
     "pydtcpip", "aiohttp", "cryptography", "ecdsa", "ifaddr",
     "pydantic", "pydantic_settings", "rich", "typer",
@@ -76,7 +106,16 @@ class Manager(object):
         if self.share_override is not None:
             return self.share_override
         share_name = self.settings().get("share_name") or queue_lib.DEFAULT_SHARE_NAME
-        # DSM data-share symlink: /var/packages/<pkg>/shares/<name>
+        # DSM data-share symlink: /var/packages/<pkg>/shares/<name>.
+        # SYNOPKG_PKGDEST resolves to /volumeX/@appstore/<pkg>, so
+        # deriving shares/ from target_dir.parent is wrong on DSM;
+        # the canonical symlink root must be used instead.
+        shares_root = os.environ.get("NASNE_RESCUE_SHARES")
+        if shares_root:
+            return Path(shares_root) / share_name
+        canonical = Path("/var/packages") / queue_lib.PACKAGE_NAME / "shares"
+        if canonical.parent.exists():
+            return canonical / share_name
         return self.target_dir.parent / "shares" / share_name
 
     def bundled_python(self):
@@ -347,6 +386,34 @@ class Manager(object):
         )
         return self.credentials_status()
 
+    def register_credentials_from_env_file(self, filename, raw):
+        """Import credentials from an uploaded credentials.env file.
+
+        Only the two known keys are taken; anything else in the file
+        is ignored.  A malformed file or a missing key raises
+        ValueError before anything is written, so an existing
+        registration is never clobbered.  Only the file name and
+        size are logged, never its contents.
+        """
+        safe_name = Path(filename or "credentials.env").name
+        sys.stderr.write(
+            "credentials file import: name=%s size=%d\n"
+            % (safe_name, len(raw)))
+        if len(raw) > 65536:
+            raise ValueError("ファイルが大きすぎます (64 KiB 以下にしてください)")
+        try:
+            text = raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            raise ValueError("credentials.env として読めません (UTF-8 テキストではありません)")
+        values = parse_credentials_env(text)
+        missing = [key for key in CREDENTIAL_ENV_KEYS if not values.get(key)]
+        if missing:
+            raise ValueError(
+                "ファイルに %s がありません" % " / ".join(missing))
+        return self.register_credentials(
+            values["PYDTCPIP_CERTIFICATE"],
+            values["PYDTCPIP_PRIVATE_KEY"])
+
     def delete_credentials(self):
         for path in (self.layout.credentials_path,
                      self.layout.credentials_meta_path):
@@ -520,7 +587,13 @@ def make_handler(manager):
                     "engine": manager.engine_status(),
                     "credentials": manager.credentials_status(),
                     "share_dir": str(manager.share_dir()),
-                    "share_exists": manager.share_dir().exists(),
+                    "share_name": manager.settings().get("share_name"),
+                    # Judge by whether rescue output can actually be
+                    # written there, not by a bare existence check on
+                    # a possibly mis-derived path.
+                    "share_exists": manager.share_dir().is_dir(),
+                    "share_writable": manager.share_dir().is_dir()
+                    and os.access(str(manager.share_dir()), os.W_OK),
                     "job_counts": counts,
                     "settings": manager.settings(),
                 })
@@ -533,6 +606,10 @@ def make_handler(manager):
             try:
                 if not self.require_csrf_header():
                     return
+                if path == "/api/credentials/file":
+                    if not self.require_auth():
+                        return
+                    return self.api_credentials_file()
                 body = self.read_body_json()
                 if path == "/api/setup":
                     return self.api_setup(body)
@@ -620,6 +697,25 @@ def make_handler(manager):
                 )
             queue_lib.save_auth(manager.layout, new_password)
             return self.send_json({"ok": True})
+
+        def api_credentials_file(self):
+            # Raw credentials.env upload; the file name travels in a
+            # header (percent-encoded) and only name/size are logged.
+            from urllib.parse import unquote
+            length = int(self.headers.get("Content-Length") or 0)
+            if length <= 0:
+                return self.send_error_json("ファイルが空です")
+            if length > 65536:
+                return self.send_error_json(
+                    "ファイルが大きすぎます (64 KiB 以下にしてください)")
+            raw = self.rfile.read(length)
+            filename = unquote(self.headers.get("X-Filename") or "")
+            try:
+                status = manager.register_credentials_from_env_file(
+                    filename, raw)
+            except ValueError as exc:
+                return self.send_error_json(str(exc))
+            return self.send_json(status)
 
         def api_create_jobs(self, body):
             recordings = body.get("recordings") or []

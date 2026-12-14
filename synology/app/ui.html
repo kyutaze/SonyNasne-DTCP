@@ -5,25 +5,129 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>nasne 録画吸い出し機</title>
 <style>
-  body { font-family: sans-serif; margin: 1.5em auto; max-width: 980px; padding: 0 1em; color: #222; }
-  h1 { font-size: 1.4em; } h2 { font-size: 1.1em; margin-top: 1.8em; border-bottom: 1px solid #ccc; padding-bottom: .2em; }
+  :root {
+    --bg: #eef1f5; --card: #ffffff; --ink: #1c2733; --muted: #5b6b7a;
+    --line: #d7dee6; --accent: #1668b4; --accent-dark: #0f4f87;
+    --ok: #177245; --ok-bg: #e3f4ea; --err: #b3261e; --err-bg: #fdecea;
+    --warn-bg: #fff4e0; --warn-line: #e0b060;
+    --header: #14304d; --header-ink: #ffffff;
+  }
+  * { box-sizing: border-box; }
+  body {
+    font-family: "Hiragino Kaku Gothic ProN", "Yu Gothic UI", Meiryo,
+                 "Noto Sans JP", sans-serif;
+    margin: 0; background: var(--bg); color: var(--ink);
+    line-height: 1.55;
+  }
+  header {
+    background: var(--header); color: var(--header-ink);
+    padding: .9em 1.2em; display: flex; align-items: baseline;
+    gap: .8em; flex-wrap: wrap;
+  }
+  header h1 { font-size: 1.25em; margin: 0; font-weight: 700; }
+  header .version { color: #b9cbdd; font-size: .85em; }
+  header .spacer { margin-left: auto; }
+  main { max-width: 1020px; margin: 1.2em auto 3em; padding: 0 1em; }
+  section.card {
+    background: var(--card); border: 1px solid var(--line);
+    border-radius: 10px; padding: 1em 1.2em 1.2em; margin-bottom: 1.1em;
+    box-shadow: 0 1px 3px rgba(20, 48, 77, .07);
+  }
+  section.card > h2 {
+    font-size: 1.05em; margin: 0 0 .7em; padding-bottom: .45em;
+    border-bottom: 2px solid var(--accent); display: inline-block;
+  }
+  .row { display: flex; gap: .6em; align-items: center; flex-wrap: wrap;
+         margin: .6em 0; }
+  .note { color: var(--muted); font-size: .88em; }
+  .err { color: var(--err); white-space: pre-wrap; }
+  .ok { color: var(--ok); }
+  .warn { background: var(--warn-bg); border: 1px solid var(--warn-line);
+          border-radius: 8px; padding: .6em .9em; }
+  code { background: #edf2f7; border: 1px solid var(--line);
+         border-radius: 4px; padding: .05em .35em; font-size: .92em;
+         word-break: break-all; }
+  button {
+    font: inherit; font-size: .92em; padding: .42em 1.05em;
+    border: 1px solid #b9c6d4; border-radius: 7px; background: #f4f7fa;
+    color: var(--ink); cursor: pointer;
+  }
+  button:hover { background: #e7eef5; }
+  button.primary {
+    background: var(--accent); border-color: var(--accent-dark);
+    color: #fff; font-weight: 600;
+  }
+  button.primary:hover { background: var(--accent-dark); }
+  button.danger { color: var(--err); border-color: #e3b3b0; }
+  button.danger:hover { background: var(--err-bg); }
+  button.small { padding: .22em .7em; font-size: .85em; }
+  input[type=text], input[type=password], input[type=number] {
+    font: inherit; padding: .42em .55em; border: 1px solid #b9c6d4;
+    border-radius: 7px; background: #fff;
+  }
+  input:focus, textarea:focus {
+    outline: 2px solid rgba(22, 104, 180, .45); outline-offset: 0;
+    border-color: var(--accent);
+  }
+  textarea {
+    width: 100%; font-family: ui-monospace, Menlo, Consolas, monospace;
+    font-size: .8em; padding: .5em; border: 1px solid #b9c6d4;
+    border-radius: 7px; margin-top: .25em;
+  }
+  label.field { display: block; margin: .7em 0; font-size: .92em;
+                font-weight: 600; }
+  .table-wrap { overflow-x: auto; border: 1px solid var(--line);
+                border-radius: 8px; }
   table { border-collapse: collapse; width: 100%; font-size: .9em; }
-  th, td { border: 1px solid #ddd; padding: .35em .5em; text-align: left; vertical-align: top; }
-  th { background: #f4f4f4; }
-  button { padding: .35em .9em; cursor: pointer; }
-  input[type=text], input[type=password], input[type=number] { padding: .35em; }
-  textarea { width: 100%; font-family: monospace; font-size: .8em; }
-  .row { display: flex; gap: .6em; align-items: center; flex-wrap: wrap; margin: .6em 0; }
-  .note { color: #555; font-size: .88em; }
-  .warn { background: #fff4e0; border: 1px solid #e0b060; padding: .6em .9em; }
-  .err { color: #b00020; white-space: pre-wrap; }
-  .ok { color: #1a7a1a; }
-  .bar { background: #eee; height: 1em; min-width: 120px; position: relative; }
-  .bar > div { background: #3a7bd5; height: 100%; }
-  .bar span { position: absolute; left: .3em; top: 0; font-size: .8em; line-height: 1.25em; }
-  #auth-box { max-width: 420px; margin: 4em auto; border: 1px solid #ccc; padding: 1.5em; }
-  .hidden { display: none; }
-  code { background: #f0f0f0; padding: 0 .3em; }
+  th, td { padding: .5em .65em; text-align: left; vertical-align: top;
+           border-bottom: 1px solid var(--line); }
+  thead th { background: #eaf0f6; font-weight: 700; white-space: nowrap; }
+  tbody tr:nth-child(even) { background: #f7fafc; }
+  tbody tr:last-child td { border-bottom: none; }
+  .badge {
+    display: inline-block; padding: .08em .65em; border-radius: 999px;
+    font-size: .82em; font-weight: 700; white-space: nowrap;
+    background: #e7edf3; color: var(--muted);
+  }
+  .badge.running { background: #dbeafe; color: var(--accent-dark); }
+  .badge.done { background: var(--ok-bg); color: var(--ok); }
+  .badge.failed, .badge.corrupt { background: var(--err-bg); color: var(--err); }
+  .badge.queued { background: var(--warn-bg); color: #8a5a00; }
+  .pill {
+    display: inline-flex; align-items: center; gap: .45em;
+    padding: .3em .85em; border-radius: 999px; font-size: .88em;
+    font-weight: 600; background: #e7edf3;
+  }
+  .pill .dot { width: .6em; height: .6em; border-radius: 50%;
+               background: var(--muted); }
+  .pill.ok { background: var(--ok-bg); color: var(--ok); }
+  .pill.ok .dot { background: var(--ok); }
+  .pill.ng { background: var(--err-bg); color: var(--err); }
+  .pill.ng .dot { background: var(--err); }
+  .bar { background: #e7edf3; border-radius: 999px; height: 1.15em;
+         min-width: 140px; position: relative; overflow: hidden; }
+  .bar > div { background: var(--accent); height: 100%;
+               transition: width .4s ease; }
+  .bar span { position: absolute; left: .55em; top: 0; font-size: .78em;
+              line-height: 1.5em; color: #10283f; font-weight: 600; }
+  .file-import {
+    border: 1.5px dashed #a9bfd3; border-radius: 10px;
+    background: #f4f8fc; padding: .9em 1em; margin: .8em 0;
+  }
+  .file-import p { margin: 0 0 .6em; }
+  #auth-box {
+    max-width: 420px; margin: 6vh auto; background: var(--card);
+    border: 1px solid var(--line); border-radius: 12px;
+    padding: 1.8em 1.8em 1.4em; box-shadow: 0 4px 18px rgba(20,48,77,.12);
+  }
+  #auth-box h1 { font-size: 1.3em; margin: 0 0 .4em; }
+  #auth-box input[type=password] { width: 100%; }
+  #auth-box button { width: 100%; padding: .6em; }
+  .hidden { display: none !important; }
+  @media (max-width: 640px) {
+    main { padding: 0 .6em; }
+    section.card { padding: .9em .8em 1em; }
+  }
 </style>
 </head>
 <body>
@@ -32,72 +136,102 @@
   <h1>nasne 録画吸い出し機</h1>
   <p id="auth-message" class="note"></p>
   <div class="row"><input type="password" id="auth-password" placeholder="パスワード" autocomplete="current-password"></div>
-  <div class="row"><button id="auth-submit">ログイン</button></div>
+  <div class="row"><button id="auth-submit" class="primary">ログイン</button></div>
   <p id="auth-error" class="err"></p>
 </div>
 
 <div id="main" class="hidden">
-  <h1>nasne 録画吸い出し機 <span class="note" id="version"></span></h1>
-  <div class="row">
-    <span id="engine-status"></span>
-    <span class="note">保存先: <code id="share-dir"></code></span>
-    <button id="logout" style="margin-left:auto">ログアウト</button>
-  </div>
-  <p id="global-error" class="err"></p>
+  <header>
+    <h1>nasne 録画吸い出し機</h1>
+    <span class="version" id="version"></span>
+    <span class="spacer"></span>
+    <button id="logout">ログアウト</button>
+  </header>
+  <main>
+    <section class="card">
+      <div class="row" style="margin:0">
+        <span id="engine-status"></span>
+        <span class="note">保存先: <code id="share-dir"></code>
+          <span id="share-state"></span></span>
+      </div>
+      <p id="global-error" class="err" style="margin:.5em 0 0"></p>
+    </section>
 
-  <h2>資格情報</h2>
-  <p id="cred-status" class="note"></p>
-  <p class="note">証明書と秘密鍵 (hex 文字列) を登録します。値は保存後に再表示されません。
-     登録はこの画面から行い、ファイル配置や SSH は不要です。</p>
-  <label>証明書 (PYDTCPIP_CERTIFICATE)<textarea id="cred-cert" rows="3" autocomplete="off" spellcheck="false"></textarea></label>
-  <label>秘密鍵 (PYDTCPIP_PRIVATE_KEY)<textarea id="cred-key" rows="3" autocomplete="off" spellcheck="false"></textarea></label>
-  <div class="row">
-    <button id="cred-save">登録する</button>
-    <button id="cred-delete">削除する</button>
-    <span id="cred-result"></span>
-  </div>
+    <section class="card">
+      <h2>資格情報</h2>
+      <p id="cred-status" class="note"></p>
+      <div class="file-import">
+        <p><strong>credentials.env ファイルから登録</strong>
+          <span class="note">(torne mobile HB と同じ取り込み方式。
+          ファイルを選ぶだけで登録できます)</span></p>
+        <div class="row" style="margin:0">
+          <input type="file" id="cred-file" accept=".env,text/plain">
+          <button id="cred-file-import" class="primary">ファイルを読み込む</button>
+          <span id="cred-file-result"></span>
+        </div>
+      </div>
+      <p class="note">または証明書と秘密鍵 (hex 文字列) を直接入力して登録します。
+         値は保存後に再表示されません。</p>
+      <label class="field">証明書 (PYDTCPIP_CERTIFICATE)<textarea id="cred-cert" rows="3" autocomplete="off" spellcheck="false"></textarea></label>
+      <label class="field">秘密鍵 (PYDTCPIP_PRIVATE_KEY)<textarea id="cred-key" rows="3" autocomplete="off" spellcheck="false"></textarea></label>
+      <div class="row">
+        <button id="cred-save" class="primary">登録する</button>
+        <button id="cred-delete" class="danger">削除する</button>
+        <span id="cred-result"></span>
+      </div>
+    </section>
 
-  <h2>録画一覧</h2>
-  <div class="row">
-    <label>nasne アドレス (空欄で自動発見)
-      <input type="text" id="nasne-host" size="24" placeholder="192.168.x.x">
-    </label>
-    <button id="list-fetch">一覧を取得</button>
-    <span id="list-info" class="note"></span>
-  </div>
-  <div class="row">
-    <label><input type="checkbox" id="opt-fix"> 番組情報を読める TS に変換する (fixed/ へ)</label>
-    <label><input type="checkbox" id="opt-force"> 取得済みでも再取得する</label>
-    <button id="enqueue">選択した録画をキューに追加</button>
-  </div>
-  <table id="recordings"><thead><tr>
-    <th><input type="checkbox" id="check-all"></th><th>タイトル</th><th>日時</th>
-    <th>チャンネル</th><th>サイズ</th><th>残コピー</th>
-  </tr></thead><tbody></tbody></table>
+    <section class="card">
+      <h2>録画一覧</h2>
+      <div class="row">
+        <label>nasne アドレス (空欄で自動発見)
+          <input type="text" id="nasne-host" size="24" placeholder="192.168.x.x">
+        </label>
+        <button id="list-fetch" class="primary">一覧を取得</button>
+        <span id="list-info" class="note"></span>
+      </div>
+      <div class="row">
+        <label><input type="checkbox" id="opt-fix"> 番組情報を読める TS に変換する (fixed/ へ)</label>
+        <label><input type="checkbox" id="opt-force"> 取得済みでも再取得する</label>
+        <button id="enqueue" class="primary">選択した録画をキューに追加</button>
+      </div>
+      <div class="table-wrap">
+      <table id="recordings"><thead><tr>
+        <th><input type="checkbox" id="check-all"></th><th>タイトル</th><th>日時</th>
+        <th>チャンネル</th><th>サイズ</th><th>残コピー</th>
+      </tr></thead><tbody></tbody></table>
+      </div>
+    </section>
 
-  <h2>キュー</h2>
-  <table id="jobs"><thead><tr>
-    <th>状態</th><th>タイトル</th><th>進捗</th><th>詳細</th><th>操作</th>
-  </tr></thead><tbody></tbody></table>
+    <section class="card">
+      <h2>キュー</h2>
+      <div class="table-wrap">
+      <table id="jobs"><thead><tr>
+        <th>状態</th><th>タイトル</th><th>進捗</th><th>詳細</th><th>操作</th>
+      </tr></thead><tbody></tbody></table>
+      </div>
+    </section>
 
-  <h2>設定</h2>
-  <div class="row">
-    <label>同時実行数 <input type="number" id="set-concurrency" min="1" max="4" size="3"></label>
-    <label>転送タイムアウト秒 (0=無制限) <input type="number" id="set-timeout" min="0" size="7"></label>
-    <label><input type="checkbox" id="set-fix-default"> 変換を既定でオン</label>
-    <button id="settings-save">保存</button>
-    <span id="settings-result"></span>
-  </div>
-  <p class="note">保存先共有フォルダ名とポートはインストール時の設定です。
-     ポート変更はパッケージ再起動後に反映されます (設定ファイル <code>var/config.json</code>)。</p>
-
-  <h2>パスワード変更</h2>
-  <div class="row">
-    <input type="password" id="pw-current" placeholder="現在のパスワード" autocomplete="current-password">
-    <input type="password" id="pw-new" placeholder="新しいパスワード (8文字以上)" autocomplete="new-password">
-    <button id="pw-change">変更</button>
-    <span id="pw-result"></span>
-  </div>
+    <section class="card">
+      <h2>設定</h2>
+      <div class="row">
+        <label>同時実行数 <input type="number" id="set-concurrency" min="1" max="4" size="3"></label>
+        <label>転送タイムアウト秒 (0=無制限) <input type="number" id="set-timeout" min="0" size="7"></label>
+        <label><input type="checkbox" id="set-fix-default"> 変換を既定でオン</label>
+        <button id="settings-save" class="primary">保存</button>
+        <span id="settings-result"></span>
+      </div>
+      <p class="note">保存先共有フォルダ名とポートはインストール時の設定です。
+         ポート変更はパッケージ再起動後に反映されます (設定ファイル <code>var/config.json</code>)。</p>
+      <h2 style="margin-top:1.2em">パスワード変更</h2>
+      <div class="row">
+        <input type="password" id="pw-current" placeholder="現在のパスワード" autocomplete="current-password">
+        <input type="password" id="pw-new" placeholder="新しいパスワード (8文字以上)" autocomplete="new-password">
+        <button id="pw-change">変更</button>
+        <span id="pw-result"></span>
+      </div>
+    </section>
+  </main>
 </div>
 
 <script>
@@ -141,10 +275,17 @@ async function refreshStatus() {
   $("auth-box").classList.add("hidden");
   $("main").classList.remove("hidden");
   $("version").textContent = "v" + st.version;
-  $("share-dir").textContent = st.share_dir + (st.share_exists ? "" : " (未作成)");
+  $("share-dir").textContent =
+    (st.share_name ? st.share_name + " (" + st.share_dir + ")" : st.share_dir);
+  $("share-state").innerHTML = st.share_writable
+    ? '<span class="ok">書き込み可</span>'
+    : (st.share_exists
+        ? '<span class="err">書き込めません (権限を確認してください)</span>'
+        : '<span class="err">見つかりません (共有フォルダを確認してください)</span>');
   $("engine-status").innerHTML = st.engine.ready
-    ? '<span class="ok">救出エンジン: 準備完了</span>'
-    : '<span class="err">救出エンジン: 未同梱 (' + esc(st.engine.missing.join(", ")) + ')</span>';
+    ? '<span class="pill ok"><span class="dot"></span>救出エンジン: 準備完了</span>'
+    : '<span class="pill ng"><span class="dot"></span>救出エンジン: 未同梱 (' +
+      esc(st.engine.missing.join(", ")) + ')</span>';
   renderCredStatus(st.credentials);
   $("nasne-host").value = st.settings.nasne_host || "";
   $("set-concurrency").value = st.settings.concurrency;
@@ -183,6 +324,30 @@ $("cred-save").onclick = async () => {
     renderCredStatus(st);
     $("cred-result").innerHTML = '<span class="ok">登録しました</span>';
   } catch (e) { $("cred-result").innerHTML = '<span class="err">' + esc(e.message) + "</span>"; }
+};
+$("cred-file-import").onclick = async () => {
+  const input = $("cred-file");
+  const file = input.files && input.files[0];
+  $("cred-file-result").textContent = "";
+  if (!file) { alert("credentials.env ファイルを選択してください"); return; }
+  try {
+    const res = await fetch("/api/credentials/file", {
+      method: "POST",
+      headers: { "X-Requested-With": "nasne-rescue",
+                 "X-Filename": encodeURIComponent(file.name),
+                 "Content-Type": "text/plain" },
+      body: await file.arrayBuffer(),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+    input.value = "";
+    renderCredStatus(data);
+    $("cred-file-result").innerHTML =
+      '<span class="ok">ファイルから登録しました</span>';
+  } catch (e) {
+    $("cred-file-result").innerHTML =
+      '<span class="err">' + esc(e.message) + "</span>";
+  }
 };
 $("cred-delete").onclick = async () => {
   if (!confirm("資格情報を削除しますか?")) return;
@@ -267,13 +432,14 @@ async function refreshJobs() {
       detail += "<br><span class='note'>" + esc(j.log_tail[j.log_tail.length - 1]) + "</span>";
     let actions = "";
     if (j.status === "running")
-      actions = "<button data-cancel='" + j.id + "'>キャンセル</button>";
+      actions = "<button class='small danger' data-cancel='" + j.id + "'>キャンセル</button>";
     else {
       if (j.status === "failed" || j.status === "cancelled")
-        actions += "<button data-retry='" + j.id + "'>再実行</button> ";
-      actions += "<button data-delete='" + j.id + "'>削除</button>";
+        actions += "<button class='small' data-retry='" + j.id + "'>再実行</button> ";
+      actions += "<button class='small danger' data-delete='" + j.id + "'>削除</button>";
     }
-    return "<tr><td>" + esc(STATUS_LABEL[j.status] || j.status) + "</td>" +
+    return "<tr><td><span class='badge " + esc(j.status) + "'>" +
+      esc(STATUS_LABEL[j.status] || j.status) + "</span></td>" +
       "<td>" + esc(j.recording ? j.recording.title : "") +
       "<br><span class='note'>" + esc(j.created_at || "") + "</span></td>" +
       "<td>" + progress + "</td><td>" + detail + "</td><td>" + actions + "</td></tr>";

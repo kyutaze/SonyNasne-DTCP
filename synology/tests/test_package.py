@@ -160,6 +160,21 @@ class ManagerIntegrationTest(unittest.TestCase):
         except urllib.error.HTTPError as exc:
             return exc.code, json.loads(exc.read().decode())
 
+    @classmethod
+    def request_raw(cls, method, path, data, headers=None):
+        url = "http://127.0.0.1:%d%s" % (cls.port, path)
+        req = urllib.request.Request(url, data=data, method=method)
+        req.add_header("X-Requested-With", "nasne-rescue")
+        if cls.cookie:
+            req.add_header("Cookie", cls.cookie)
+        for key, value in (headers or {}).items():
+            req.add_header(key, value)
+        try:
+            with urllib.request.urlopen(req, timeout=30) as res:
+                return res.status, json.loads(res.read().decode())
+        except urllib.error.HTTPError as exc:
+            return exc.code, json.loads(exc.read().decode())
+
     def wait_job(self, job_id, statuses, timeout=60):
         deadline = time.time() + timeout
         while time.time() < deadline:
@@ -214,6 +229,41 @@ class ManagerIntegrationTest(unittest.TestCase):
         before = cred_path.read_bytes()
         status, _ = self.request("POST", "/api/credentials",
                                  {"certificate": "zz", "private_key": key})
+        self.assertEqual(status, 400)
+        self.assertEqual(cred_path.read_bytes(), before)
+
+    def test_02b_credentials_env_file_import(self):
+        cert = "ef" * 80
+        key = "12" * 40
+        env_text = (
+            "# comment\n"
+            "export PYDTCPIP_CERTIFICATE=\"%s\"\n"
+            "PYDTCPIP_PRIVATE_KEY='%s'\n"
+            "UNRELATED=value\n" % (cert, key))
+        status, data = self.request_raw(
+            "POST", "/api/credentials/file", env_text.encode(),
+            {"X-Filename": "credentials.env",
+             "Content-Type": "text/plain"})
+        self.assertEqual(status, 200, data)
+        self.assertTrue(data["present"])
+        self.assertEqual(data["certificate_len"], 160)
+        self.assertEqual(data["private_key_len"], 80)
+        self.assertNotIn(cert, json.dumps(data))
+        cred_path = self.var / "credentials.env"
+        self.assertEqual(stat.S_IMODE(os.stat(str(cred_path)).st_mode), 0o600)
+        before = cred_path.read_bytes()
+        # Missing key: rejected, existing registration untouched.
+        status, data = self.request_raw(
+            "POST", "/api/credentials/file",
+            ("PYDTCPIP_CERTIFICATE=%s\n" % cert).encode(),
+            {"X-Filename": "credentials.env"})
+        self.assertEqual(status, 400)
+        self.assertIn("PYDTCPIP_PRIVATE_KEY", data["error"])
+        self.assertEqual(cred_path.read_bytes(), before)
+        # Not a text file at all.
+        status, _ = self.request_raw(
+            "POST", "/api/credentials/file", b"\xff\xfe\x00\x01",
+            {"X-Filename": "credentials.env"})
         self.assertEqual(status, 400)
         self.assertEqual(cred_path.read_bytes(), before)
 
@@ -310,6 +360,32 @@ class RecoveryTest(unittest.TestCase):
             mgr.recover_on_startup()
             self.assertTrue(
                 mgr.layout.job_path("failed", job["id"]).exists())
+
+
+class ShareDirTest(unittest.TestCase):
+    def test_shares_root_env_wins_over_appstore_target(self):
+        # On DSM, SYNOPKG_PKGDEST resolves to
+        # /volumeX/@appstore/<pkg>; shares/ must not be derived
+        # from it (that produced /volume2/@appstore/shares/DTV).
+        import manager as manager_mod
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shares = root / "var-packages-shares"
+            (shares / "DTV").mkdir(parents=True)
+            old = os.environ.get("NASNE_RESCUE_SHARES")
+            os.environ["NASNE_RESCUE_SHARES"] = str(shares)
+            try:
+                mgr = manager_mod.Manager(
+                    root / "var",
+                    root / "volume2" / "@appstore" / "nasne-rescue")
+                queue_lib.save_settings(mgr.layout, {"share_name": "DTV"})
+                self.assertEqual(mgr.share_dir(), shares / "DTV")
+                self.assertTrue(mgr.share_dir().is_dir())
+            finally:
+                if old is None:
+                    del os.environ["NASNE_RESCUE_SHARES"]
+                else:
+                    os.environ["NASNE_RESCUE_SHARES"] = old
 
 
 class BuildSpkTest(unittest.TestCase):

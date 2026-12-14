@@ -18,7 +18,10 @@ fi
 export NASNE_RESCUE_TARGET="${PKG_DEST}"
 export NASNE_RESCUE_VAR="${PKG_VAR}"
 # NASNE_RESCUE_SHARE is left unset: the manager derives
-# ${PKG_SHARES}/<share_name from config.json>.
+# ${PKG_SHARES}/<share_name from config.json>.  The shares root is
+# passed explicitly because SYNOPKG_PKGDEST resolves to
+# /volumeX/@appstore/<pkg>, from which shares/ cannot be derived.
+export NASNE_RESCUE_SHARES="${PKG_SHARES}"
 export PYTHONUTF8=1
 # The bundled Python tree was cross-built for a different install
 # prefix, so its RPATH does not point at this package.  Resolve the

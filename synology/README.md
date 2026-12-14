@@ -27,7 +27,7 @@ Docker / Container Manager は不要で、廉価な ARM 機でも動くことを
 - キューの状態遷移は JSON ファイルの rename で行い、電源断・再起動を
   跨いでもジョブが消えない。中断したジョブは再キューされ、取得済み
   録画は manifest によりスキップされる。
-- 資格情報 (証明書・秘密鍵) は Web UI から登録し、`var/credentials.env`
+- 資格情報 (証明書・秘密鍵) は Web UI から登録する (credentials.env ファイルの読み込み、または hex の直接入力)。`var/credentials.env`
   に 0600 で保存する。値は再表示せず、有無と桁数だけ表示する。
   マネージャ/ワーカーはファイルパスを渡すだけで、値を読まない。
   SSH やファイル配置は利用者に要求しない。
@@ -46,7 +46,7 @@ Docker / Container Manager は不要で、廉価な ARM 機でも動くことを
 | Web UI ポート | `28580` |
 | 共有フォルダ | 固定なし。wizard で既存から選択、または新規名を入力して作成 |
 | DSM アプリ ID (`dsmappname`) | `com.markun.nasne-rescue` (確定) |
-| バージョン | `0.1.0-0001` |
+| バージョン | `0.1.1-0002` |
 | maintainer | `markun` |
 
 ## インストール (利用者手順)
