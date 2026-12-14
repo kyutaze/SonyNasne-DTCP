@@ -78,6 +78,12 @@ tar -xzf "${WORK_DIR}/extract-wheels/package.tgz" -C "${WORK_DIR}/extract-wheels
 # Wheelhouse location inside the staging tree (share/wheelhouse).
 find "${WORK_DIR}/extract-wheels" -name '*.whl' \
     -exec cp {} "${WORK_DIR}/wheelhouse/" \;
+# Pure-Python wheels are not in the spksrc wheelhouse (online mode
+# records them in requirements-pure.txt for postinst download).
+# Fetch the pinned wheels from PyPI so the final package is complete
+# offline; they are platform-independent py3-none-any wheels.
+python3 -m pip download --no-deps -d "${WORK_DIR}/wheelhouse" \
+    -r "${SYNOLOGY_DIR}/spksrc-recipe/src/requirements-pure.txt"
 echo "wheels: $(ls "${WORK_DIR}/wheelhouse" | wc -l)"
 
 # INFO arch value: DSM wants the platform list of the generic

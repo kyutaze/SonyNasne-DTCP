@@ -3,7 +3,7 @@
 対象: `tools/dtcpip-rescue` の録画救出を Synology NAS 上で Docker なしに
 動かす DSM 7 向け `.spk` パッケージ (`synology/`)。
 状態: マネージャ/ワーカー/キュー/Web UI と .spk 骨格は実装・単体検証済み。
-同梱 Python (armv7) のクロスビルドは spksrc で実行中/結果は §8。
+同梱 Python (armv7) のクロスビルドは成功し、完全版 .spk (26.6 MiB) を組み立て済み (§8)。
 実機 (DSM) へのインストール検証は未実施。
 
 ## 1. 要件と確定方針
@@ -203,9 +203,44 @@
 
 実機 nasne へは接続していない。救出の実機テストも未実施。
 
-## 8. クロスビルド結果
+## 8. クロスビルド結果 (armv7-7.1、2026-12-14 実測)
 
-(ビルド完了後に追記)
+開発環境 (x86_64、4 コア) の Docker で spksrc 公式イメージ
+(`ghcr.io/synocommunity/spksrc`) を使い、`arch-armv7-7.1` で実行した。
+
+- `spk/python314`: 13 分 04 秒で成功。生成 `.spk` は 30,986,240 バイト。
+  抽出した Python ツリーは展開時 72 MB (`bin/python3.14` は
+  ARM EABI5 hard-float、`lib/libssl.so.3` 等の依存ライブラリ同梱)。
+- 依存 wheelhouse (`spksrc-recipe/`): 3 回の失敗を経て成功。
+  1. cryptography: `OPENSSL_LIB_DIR` を自パッケージの staging に
+     向けると libssl が無く openssl-sys が失敗する。OpenSSL は
+     python314 側 staging にビルドされており (meta staging 再利用)、
+     `OPENSSL_STAGING_INSTALL_PREFIX` で指すのが正解だった。
+  2. propcache 0.5.4: spksrc crossenv の Cython 3.0.12 では
+     `cpython/dict/PyDict_GetItemRef.pxd` が無く失敗する。
+     homeassistant が python314 向けに使う 0.5.2 に固定した
+     (aiohttp / yarl の要求 `propcache>=0.2.0` は満たす)。
+     uv.lock の 0.5.4 との差異はこの 1 点のみ。
+  3. `WHEELS_OFFLINE=1` では純 Python wheel を sdist から crossenv
+     内でビルドするため、pdm バックエンドの annotated-doc が
+     失敗する。offline を外し、純 wheel は PyPI から取得して
+     同梱する形にした (プラットフォーム非依存 wheel)。
+  成功時の wheelhouse `.spk` は 5,642,240 バイト。ネイティブ
+  wheel 8 件 (aiohttp / cffi / cryptography / frozenlist /
+  multidict / propcache / pydantic_core / yarl、いずれも
+  cp314 linux_armv7l) と純 wheel 25 件の計 33 件。
+- 完全版 `.spk` (`build_spk.py --strict`): 27,873,280 バイト
+  (26.6 MiB)、`package.tgz` 内 5,601 エントリ。資格情報ファイルは
+  含まれないことを確認した。
+- バイナリ検証: `python3.14` と cryptography / pydantic_core の
+  `.so` は ARM EABI5 hard-float。要求 glibc は最大 2.25
+  (cryptography) で、DSM 7.1 の glibc 2.26 に収まる。
+- 注意点: 同梱バイナリの RPATH はビルド時の prefix
+  (`/var/packages/python314/target/lib` 等) を指しており、本
+  パッケージの配置先とは一致しない。そのため全入口
+  (`scripts/common.sh`、マネージャの子プロセス環境、ワーカーの
+  子プロセス環境、`bin/pydtcpip` ラッパー) で `LD_LIBRARY_PATH`
+  に同梱 `python/lib` を設定して解決する。
 
 ## 9. 未確定事項
 

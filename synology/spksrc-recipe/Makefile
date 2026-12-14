@@ -10,7 +10,11 @@ SPK_ICON = src/python3.png
 
 PYTHON_PACKAGE = python314
 WHEELS = src/requirements-crossenv.txt src/requirements-pure.txt
-WHEELS_OFFLINE = 1
+# No WHEELS_OFFLINE: pure wheels are downloaded from PyPI as-is.
+# With offline mode spksrc builds them from sdist in crossenv, which
+# fails for backends not present there (annotated-doc needs pdm).
+# Only the wheelhouse output is used, so offline install semantics
+# do not matter here.
 
 MAINTAINER = local
 DESCRIPTION = Wheelhouse for nasne rescue package (local build only).
@@ -30,7 +34,11 @@ MIN_RUSTC_BINUTILS_VERSION = 2.30
 
 DEPENDS += cross/openssl3
 WHEELS_CFLAGS += [cryptography] -I$(PYTHON_STAGING_INSTALL_PREFIX)/$(PYTHON_INC_DIR)
-ENV += OPENSSL_LIB_DIR=$(STAGING_INSTALL_PREFIX)/lib/
-ENV += OPENSSL_INCLUDE_DIR=$(STAGING_INSTALL_PREFIX)/include/
+# OpenSSL is built into the python314 staging tree (cross/python314
+# depends on it); OPENSSL_STAGING_INSTALL_PREFIX locates it via
+# PKG_CONFIG_LIBDIR.  Pointing at this package's own staging fails:
+# the meta staging reuse leaves no libssl there.
+ENV += OPENSSL_LIB_DIR=$(OPENSSL_STAGING_INSTALL_PREFIX)/lib/
+ENV += OPENSSL_INCLUDE_DIR=$(OPENSSL_STAGING_INSTALL_PREFIX)/include/
 
 include ../../mk/spksrc.spk-meta.mk

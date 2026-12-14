@@ -244,7 +244,10 @@ def build_target(staging, args, subs):
     wrapper = bin_dst / "pydtcpip"
     wrapper.write_text(
         "#!/bin/sh\n"
-        'exec "$(dirname "$0")/../python/bin/python3" -m pydtcpip "$@"\n',
+        'BIN_DIR="$(dirname "$0")"\n'
+        'LD_LIBRARY_PATH="${BIN_DIR}/../python/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"\n'
+        "export LD_LIBRARY_PATH\n"
+        'exec "${BIN_DIR}/../python/bin/python3" -m pydtcpip "$@"\n',
         encoding="utf-8",
     )
     wrapper.chmod(0o755)

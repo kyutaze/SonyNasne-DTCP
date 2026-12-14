@@ -103,6 +103,14 @@ class Worker(object):
             env["PYDTCPIP_BIN"] = str(wrapper)
         env["PYTHONUTF8"] = "1"
         env["PYTHONIOENCODING"] = "utf-8"
+        # Bundled shared libraries (libssl, libffi, ...) live in the
+        # Python tree; make sure the engine resolves them from there.
+        python_lib = self.target_dir / "python" / "lib"
+        if python_lib.is_dir():
+            existing = env.get("LD_LIBRARY_PATH")
+            env["LD_LIBRARY_PATH"] = str(python_lib) + (
+                os.pathsep + existing if existing else ""
+            )
         return env
 
     # ------------------------------------------------------------- status

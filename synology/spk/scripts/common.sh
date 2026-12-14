@@ -20,3 +20,10 @@ export NASNE_RESCUE_VAR="${PKG_VAR}"
 # NASNE_RESCUE_SHARE is left unset: the manager derives
 # ${PKG_SHARES}/<share_name from config.json>.
 export PYTHONUTF8=1
+# The bundled Python tree was cross-built for a different install
+# prefix, so its RPATH does not point at this package.  Resolve the
+# bundled shared libraries (libpython, libssl, ...) explicitly.
+if [ -d "${PKG_DEST}/python/lib" ]; then
+    LD_LIBRARY_PATH="${PKG_DEST}/python/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    export LD_LIBRARY_PATH
+fi

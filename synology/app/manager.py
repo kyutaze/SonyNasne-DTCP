@@ -211,14 +211,24 @@ class Manager(object):
             "--target", str(self.target_dir),
             "--share", str(self.share_dir()),
         ]
-        env = dict(os.environ)
-        env["PYTHONUTF8"] = "1"
+        env = self.child_env()
         proc = subprocess.Popen(
             command, env=env, start_new_session=True,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
         with self.lock:
             self.workers[job_id] = proc
+
+    def child_env(self):
+        env = dict(os.environ)
+        env["PYTHONUTF8"] = "1"
+        python_lib = self.target_dir / "python" / "lib"
+        if python_lib.is_dir():
+            existing = env.get("LD_LIBRARY_PATH")
+            env["LD_LIBRARY_PATH"] = str(python_lib) + (
+                os.pathsep + existing if existing else ""
+            )
+        return env
 
     def cancel_job(self, job_id):
         with self.lock:
@@ -251,7 +261,7 @@ class Manager(object):
                 args += ["--host", host]
             if override:
                 command = json.loads(override) + args
-                env = dict(os.environ)
+                env = self.child_env()
             else:
                 python = self.bundled_python()
                 if python is None:
@@ -259,7 +269,7 @@ class Manager(object):
                         "同梱 Python がありません (骨格パッケージ)。救出エンジンを含む .spk が必要です"
                     )
                 command = [str(python), str(APP_DIR / "rescue" / "rescue.py")] + args
-                env = dict(os.environ)
+                env = self.child_env()
                 for key in list(env):
                     if key.startswith("PYDTCPIP_"):
                         del env[key]
