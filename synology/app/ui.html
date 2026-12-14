@@ -154,6 +154,7 @@
         <span class="note">保存先: <code id="share-dir"></code>
           <span id="share-state"></span></span>
       </div>
+      <div id="share-help" class="warn hidden" style="margin-top:.6em"></div>
       <p id="global-error" class="err" style="margin:.5em 0 0"></p>
     </section>
 
@@ -276,12 +277,34 @@ async function refreshStatus() {
   $("main").classList.remove("hidden");
   $("version").textContent = "v" + st.version;
   $("share-dir").textContent =
-    (st.share_name ? st.share_name + " (" + st.share_dir + ")" : st.share_dir);
+    (st.share_name ? st.share_name + " (" + st.share_dir + ")" : st.share_dir) +
+    (st.share_realpath && st.share_realpath !== st.share_dir
+      ? " → " + st.share_realpath : "") +
+    (st.run_user ? " / 実行ユーザー: " + st.run_user : "");
   $("share-state").innerHTML = st.share_writable
     ? '<span class="ok">書き込み可</span>'
     : (st.share_exists
         ? '<span class="err">書き込めません (権限を確認してください)</span>'
         : '<span class="err">見つかりません (共有フォルダを確認してください)</span>');
+  const help = $("share-help");
+  if (!st.share_writable) {
+    const user = st.run_user || st.package_user || "sc-nasne-rescue";
+    const folder = st.share_name || "(保存先共有フォルダ)";
+    help.innerHTML =
+      "<strong>保存先に書き込めません。</strong> " +
+      "既存の共有フォルダを選んだ場合、パッケージ用ユーザーへの" +
+      "権限付与が自動では効かないことがあります。DSM で手動で" +
+      "付与してください:<br>" +
+      "コントロールパネル → 共有フォルダ → 「" + esc(folder) + "」→ 編集 → " +
+      "権限タブ → 左上のドロップダウンで「システム内部ユーザー」を選択 → " +
+      "<code>" + esc(user) + "</code> に「読み取り/書き込み」を付与 → 保存。<br>" +
+      '<span class="note">付与後はこのページを再読み込みしてください' +
+      " (パッケージの再起動は不要です)。一覧取得と nasne 自動発見は" +
+      "保存先権限なしでも動作します。救出の実行には書き込み権限が必要です。</span>";
+    help.classList.remove("hidden");
+  } else {
+    help.classList.add("hidden");
+  }
   $("engine-status").innerHTML = st.engine.ready
     ? '<span class="pill ok"><span class="dot"></span>救出エンジン: 準備完了</span>'
     : '<span class="pill ng"><span class="dot"></span>救出エンジン: 未同梱 (' +

@@ -19,6 +19,7 @@ DSM-layout fallbacks derived from this file's location.
 import argparse
 import json
 import os
+import pwd
 import re
 import secrets
 import signal
@@ -117,6 +118,34 @@ class Manager(object):
         if canonical.parent.exists():
             return canonical / share_name
         return self.target_dir.parent / "shares" / share_name
+
+    def share_status(self):
+        """Destination share state for the UI.
+
+        Includes the resolved real path (the data-share symlink
+        target, e.g. /volume2/DTV) and the actual runtime user, so
+        a permission problem can be diagnosed from the UI alone:
+        the manual fix is granting that user read/write on the
+        shared folder in DSM.
+        """
+        share = self.share_dir()
+        try:
+            run_user = pwd.getpwuid(os.geteuid()).pw_name
+        except Exception:
+            run_user = "uid=%d" % os.geteuid()
+        return {
+            "share_dir": str(share),
+            "share_realpath": os.path.realpath(str(share)),
+            "share_name": self.settings().get("share_name"),
+            "share_exists": share.is_dir(),
+            # Judge by whether rescue output can actually be
+            # written there, not by a bare existence check on
+            # a possibly mis-derived path.
+            "share_writable": share.is_dir()
+            and os.access(str(share), os.W_OK),
+            "run_user": run_user,
+            "package_user": "sc-" + queue_lib.PACKAGE_NAME,
+        }
 
     def bundled_python(self):
         candidate = self.target_dir / "python" / "bin" / "python3"
@@ -285,6 +314,7 @@ class Manager(object):
     def fetch_listing(self, host_override=None):
         """Run rescue.py list; cache and return the listing dict."""
         with self.listing_lock:
+            self.layout.listing_out_dir.mkdir(parents=True, exist_ok=True)
             settings = self.settings()
             host = (host_override if host_override is not None
                     else settings.get("nasne_host") or "").strip()
@@ -293,7 +323,11 @@ class Manager(object):
             args += [
                 "--credentials", str(self.layout.credentials_path),
                 "--data-dir", str(self.layout.engine_data_dir),
-                "--out-dir", str(self.share_dir()),
+                # Listing (incl. nasne auto-discovery) must work
+                # even when the destination share is not writable
+                # yet; rescue.py creates out/listings/ under
+                # --out-dir, so point it at var/, not the share.
+                "--out-dir", str(self.layout.listing_out_dir),
                 "--logs-dir", str(self.layout.logs_dir),
             ]
             if host:
@@ -586,17 +620,10 @@ def make_handler(manager):
                 status.update({
                     "engine": manager.engine_status(),
                     "credentials": manager.credentials_status(),
-                    "share_dir": str(manager.share_dir()),
-                    "share_name": manager.settings().get("share_name"),
-                    # Judge by whether rescue output can actually be
-                    # written there, not by a bare existence check on
-                    # a possibly mis-derived path.
-                    "share_exists": manager.share_dir().is_dir(),
-                    "share_writable": manager.share_dir().is_dir()
-                    and os.access(str(manager.share_dir()), os.W_OK),
                     "job_counts": counts,
                     "settings": manager.settings(),
                 })
+                status.update(manager.share_status())
             return self.send_json(status)
 
         # --------------------------------------------------------- POST

@@ -1,5 +1,27 @@
 #!/bin/sh
+# Runs as root (conf/privilege ctrl-script) for one reason: absorb
+# the package-user rename.  Versions <= 0.1.1 did not declare
+# "username" in conf/privilege, so DSM ran the package as its
+# default user and var/ (queue, settings, credentials.env 0600)
+# is owned by that user.  From 0.1.2 the package user is
+# sc-@@PACKAGE@@; hand var/ over to it so an upgrade keeps the
+# registered credentials and queue instead of requiring a
+# reinstall.  Nothing outside var/ is touched; rescued files in
+# the shared folder keep their owner (access there is via the
+# data-share ACL grant to sc-@@PACKAGE@@).
 . "$(dirname "$0")/common.sh"
 mkdir -p "${PKG_VAR}"
-"${PKG_PYTHON}" "${PKG_DEST}/app/postinst.py"
+if id "sc-@@PACKAGE@@" >/dev/null 2>&1; then
+    chown -R "sc-@@PACKAGE@@:sc-@@PACKAGE@@" "${PKG_VAR}" 2>/dev/null || \
+        chown -R "sc-@@PACKAGE@@" "${PKG_VAR}"
+fi
+# postinst.py only reads wizard answers from the environment and
+# writes config/auth under var/; run it as the package user so
+# the files it creates are not root-owned.
+if id "sc-@@PACKAGE@@" >/dev/null 2>&1 && command -v su >/dev/null 2>&1; then
+    su -s /bin/sh "sc-@@PACKAGE@@" -c \
+        '"$0" "$1"' "${PKG_PYTHON}" "${PKG_DEST}/app/postinst.py"
+else
+    "${PKG_PYTHON}" "${PKG_DEST}/app/postinst.py"
+fi
 exit $?

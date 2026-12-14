@@ -1,5 +1,10 @@
 {
     "defaults": {
         "run-as": "package"
-    }
+    },
+    "username": "sc-@@PACKAGE@@",
+    "groupname": "sc-@@PACKAGE@@",
+    "ctrl-script": [
+        { "action": "postupgrade", "run-as": "root" }
+    ]
 }

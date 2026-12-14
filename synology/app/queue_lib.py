@@ -47,7 +47,7 @@ DEFAULT_PORT = 28580
 # (normally the install wizard always sets the chosen folder).
 DEFAULT_SHARE_NAME = "nasne-rescue"
 APP_ID = "com.markun.nasne-rescue"
-VERSION = "0.1.1"
+VERSION = "0.1.2"
 
 QUEUE_STATES = ("queued", "running", "done", "failed")
 
@@ -112,6 +112,11 @@ class Layout(object):
         self.credentials_path = self.var / "credentials.env"
         self.credentials_meta_path = self.var / "credentials.meta.json"
         self.listing_path = self.var / "listing.json"
+        # rescue.py list writes out/listings/*.json under its
+        # --out-dir.  Listing must not depend on the rescue
+        # destination share being writable, so it gets its own
+        # directory under var/ instead of the share.
+        self.listing_out_dir = self.var / "listings-out"
         self.engine_data_dir = self.var / "engine-data"
         self.logs_dir = self.var / "logs"
         self.queue_dir = self.var / "queue"
@@ -126,6 +131,7 @@ class Layout(object):
         for state in QUEUE_STATES:
             self.state_dir(state).mkdir(parents=True, exist_ok=True)
         self.logs_dir.mkdir(parents=True, exist_ok=True)
+        self.listing_out_dir.mkdir(parents=True, exist_ok=True)
         self.engine_data_dir.mkdir(parents=True, exist_ok=True)
 
 

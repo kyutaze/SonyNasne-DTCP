@@ -57,6 +57,12 @@ def main(argv):
             i += 1
 
     if command == "list":
+        # Real rescue.py saves the listing under <out-dir>/listings/;
+        # mimic that so tests catch an --out-dir the manager cannot
+        # write to (e.g. the destination share before its ACL grant).
+        listings = Path(opts["--out-dir"]) / "listings"
+        listings.mkdir(parents=True, exist_ok=True)
+        (listings / "dummy.json").write_text("{}")
         print(json.dumps({
             "server": {"name": "dummy-nasne", "location": "http://dummy/"},
             "recordings": RECORDINGS,

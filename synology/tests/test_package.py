@@ -388,6 +388,48 @@ class ShareDirTest(unittest.TestCase):
                     os.environ["NASNE_RESCUE_SHARES"] = old
 
 
+class ListingOutDirTest(unittest.TestCase):
+    """Listing must not depend on the destination share."""
+
+    def test_listing_works_with_unwritable_share(self):
+        import manager as manager_mod
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            share = root / "share"
+            share.mkdir()
+            # Simulate the DS216j state: share exists but the
+            # package user has no write permission on it.
+            share.chmod(0o500)
+            old = os.environ.get("NASNE_RESCUE_RESCUE_CMD")
+            os.environ["NASNE_RESCUE_RESCUE_CMD"] = json.dumps(
+                [sys.executable,
+                 str(SYNOLOGY_DIR / "tests" / "dummy_rescue.py")])
+            try:
+                mgr = manager_mod.Manager(root / "var", root / "target",
+                                          share)
+                listing = mgr.fetch_listing()
+            finally:
+                if old is None:
+                    del os.environ["NASNE_RESCUE_RESCUE_CMD"]
+                else:
+                    os.environ["NASNE_RESCUE_RESCUE_CMD"] = old
+                share.chmod(0o700)
+            self.assertEqual(len(listing["recordings"]), 3)
+            # rescue.py's listings/ output went under var/, and
+            # nothing was created in the unwritable share.
+            self.assertTrue(
+                (mgr.layout.listing_out_dir / "listings"
+                 / "dummy.json").exists())
+            self.assertFalse((share / "listings").exists())
+            # share_status exposes diagnosis fields for the UI.
+            status = mgr.share_status()
+            self.assertEqual(status["share_realpath"],
+                             os.path.realpath(str(share)))
+            self.assertTrue(status["run_user"])
+            self.assertEqual(status["package_user"], "sc-nasne-rescue")
+            self.assertTrue(status["share_exists"])
+
+
 class BuildSpkTest(unittest.TestCase):
     def test_skeleton_spk(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -412,6 +454,9 @@ class BuildSpkTest(unittest.TestCase):
                 wizard = tar.getmember("WIZARD_UIFILES/install_uifile.sh")
                 wizard_text = tar.extractfile(wizard).read().decode()
                 resource = tar.extractfile("conf/resource").read().decode()
+                privilege = tar.extractfile("conf/privilege").read().decode()
+                postupgrade = tar.extractfile(
+                    "scripts/postupgrade").read().decode()
             for expected in ("INFO", "PACKAGE_ICON.PNG",
                              "PACKAGE_ICON_256.PNG", "package.tgz",
                              "scripts/start-stop-status",
@@ -440,6 +485,24 @@ class BuildSpkTest(unittest.TestCase):
             # data-share grant follows the wizard answer
             self.assertIn("{{wizard_share_name}}", resource)
             self.assertIn("sc-nasne-rescue", resource)
+            # privilege must declare the package user/group explicitly:
+            # without "username", DSM 7 does not run the package as
+            # sc-<pkg>, so the data-share rw grant above would name a
+            # user that is not the runtime user and the share stays
+            # unwritable (seen on DS216j with existing folder DTV).
+            priv = json.loads(privilege)
+            self.assertEqual(priv["defaults"]["run-as"], "package")
+            self.assertEqual(priv["username"], "sc-nasne-rescue")
+            self.assertEqual(priv["groupname"], "sc-nasne-rescue")
+            self.assertNotIn("@@", privilege)
+            # postupgrade is the only root ctrl-script; it absorbs
+            # the package-user rename by chowning var/.
+            self.assertEqual(
+                priv["ctrl-script"],
+                [{"action": "postupgrade", "run-as": "root"}])
+            self.assertIn('chown -R "sc-nasne-rescue', postupgrade)
+            self.assertNotIn("@@", postupgrade)
+            self.assertIn('version="0.1.2-0003"', info)
             import io
             with tarfile.open(fileobj=io.BytesIO(package_tgz),
                               mode="r:gz") as tar:
