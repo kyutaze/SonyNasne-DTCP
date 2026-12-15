@@ -1,5 +1,11 @@
 #!/bin/sh
-# Nothing to do here; package-private data (queue, settings,
-# credentials, logs) is deleted by postuninst on UNINSTALL.
-# The shared folder and rescued files are never deleted.
+# Delete package-private data (queue, settings, registered
+# credentials, logs) on a genuine uninstall.  This is the
+# primary deletion point: preuninst runs while the var
+# directory and its symlink still exist.  postuninst repeats
+# the same idempotent deletion as a safety net.  Upgrades
+# (SYNOPKG_PKG_STATUS=UPGRADE) keep everything.  The shared
+# folder and rescued files are never deleted.
+. "$(dirname "$0")/common.sh"
+delete_var_contents
 exit 0

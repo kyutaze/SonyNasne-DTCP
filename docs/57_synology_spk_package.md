@@ -338,3 +338,25 @@
   初期状態に戻っていること。
 - アップグレード (上書きインストール) で設定・資格情報・キューが
   保持されること。
+
+
+## 11. v0.5.3: アンインストール削除の二重化 (2026-12-15)
+
+v0.5.2 を DS216j でアンインストール→再インストールしても
+設定・資格情報・ログが残った。v0.5.2 の削除は postuninst のみで、
+`find "${PKG_VAR}/" -mindepth 1 -delete` に依存していた。
+postuninst 時点では `/var/packages/<pkg>/var` の symlink や
+`SYNOPKG_PKGVAR` が既に消えている可能性があり、また
+`find -delete` / `-mindepth` は BusyBox のビルド構成依存で、
+失敗は `2>/dev/null || true` に隠れていた。
+
+修正: 削除ロジックを `common.sh` の `delete_var_contents` に
+集約し、var が確実に存在する preuninst を主、postuninst を
+冪等な安全網として両方から呼ぶ。symlink は実体
+(`@appdata/<pkg>`) へ解決し、実体が見つからなければ
+`/volume*/@appdata/<pkg>` を走査する。削除は素の `rm -rf`
+(ドットファイル含む)。`SYNOPKG_PKG_STATUS=UNINSTALL` の
+時だけ消し、アップグレードでは一切消さない点は維持。
+削除実行は `SYNOPKG_TEMP_LOGFILE` に記録する。
+テストは preuninst 削除・アップグレード保持・symlink 経由
+削除を追加して34件合格。実機確認待ち。

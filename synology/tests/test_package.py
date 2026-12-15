@@ -713,7 +713,7 @@ class BuildSpkTest(unittest.TestCase):
             self.assertIn("manager.fallback.log", start_script)
             self.assertIn("/dev/null", start_script)
             self.assertNotIn("@@", start_script)
-            self.assertIn('version="0.5.2-0013"', info)
+            self.assertIn('version="0.5.3-0014"', info)
             import io
             with tarfile.open(fileobj=io.BytesIO(package_tgz),
                               mode="r:gz") as tar:
@@ -844,6 +844,43 @@ class PostuninstTest(unittest.TestCase):
     def test_unknown_status_keeps_var(self):
         var, share = self.run_postuninst(None)
         self.assertTrue((var / "credentials.env").exists())
+
+    def run_script(self, name, status, var_link=False):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        var = root / "@appdata" / "nasne-rescue"
+        var.mkdir(parents=True)
+        (var / "config.json").write_text("{}")
+        (var / ".hidden").write_text("x")
+        pkgvar = var
+        if var_link:
+            link = root / "var"
+            link.symlink_to(var, target_is_directory=True)
+            pkgvar = link
+        env = dict(os.environ)
+        env["SYNOPKG_PKGNAME"] = "nasne-rescue"
+        env["SYNOPKG_PKGVAR"] = str(pkgvar)
+        env["SYNOPKG_PKGDEST"] = str(root / "@appstore" / "nasne-rescue")
+        env["SYNOPKG_PKG_STATUS"] = status
+        scripts = SYNOLOGY_DIR / "spk" / "scripts"
+        proc = subprocess.run(
+            ["/bin/sh", str(scripts / name)],
+            env=env, capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        return var
+
+    def test_preuninst_uninstall_deletes_var(self):
+        var = self.run_script("preuninst", "UNINSTALL")
+        self.assertEqual(list(var.iterdir()), [])
+
+    def test_preuninst_upgrade_keeps_var(self):
+        var = self.run_script("preuninst", "UPGRADE")
+        self.assertTrue((var / "config.json").exists())
+
+    def test_postuninst_through_var_symlink(self):
+        var = self.run_script("postuninst", "UNINSTALL", var_link=True)
+        self.assertEqual(list(var.iterdir()), [])
 
 
 
