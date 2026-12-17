@@ -47,12 +47,16 @@ DEFAULT_PORT = 28580
 # (normally the install wizard always sets the chosen folder).
 DEFAULT_SHARE_NAME = "nasne-rescue"
 APP_ID = "com.markun.nasne-rescue"
-VERSION = "0.5.0"
+VERSION = "0.5.3"
 
 QUEUE_STATES = ("queued", "running", "done", "failed")
 
 DEFAULT_SETTINGS = {
     "share_name": DEFAULT_SHARE_NAME,
+    # Subfolder inside the shared folder ("" = share root).  The
+    # install wizard presets this to the installing user's name
+    # when the default destination is homes/<username>.
+    "share_subdir": "",
     "port": DEFAULT_PORT,
     "nasne_host": "",
     "concurrency": 1,
@@ -339,6 +343,13 @@ def validate_settings(update):
         if not value or "/" in value or value in (".", ".."):
             raise ValueError("share_name が不正です")
         cleaned["share_name"] = value
+    if "share_subdir" in update:
+        value = str(update["share_subdir"]).strip().strip("/")
+        parts = value.split("/") if value else []
+        if any(part in ("", ".", "..") for part in parts) \
+                or "\\" in value:
+            raise ValueError("share_subdir が不正です")
+        cleaned["share_subdir"] = value
     if "port" in update:
         port = int(update["port"])
         if not (1024 <= port <= 65535):

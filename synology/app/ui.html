@@ -234,6 +234,7 @@
       <h2>設定</h2>
       <div class="row">
         <label>保存先共有フォルダ名 <input type="text" id="set-share-name" size="16"></label>
+        <label>保存先サブフォルダ (空欄可) <input type="text" id="set-share-subdir" size="16"></label>
         <label>同時実行数 <input type="number" id="set-concurrency" min="1" max="4" size="3"></label>
         <label>転送タイムアウト秒 (0=無制限) <input type="number" id="set-timeout" min="0" size="7"></label>
         <label><input type="checkbox" id="set-fix-default"> 変換を既定でオン</label>
@@ -453,6 +454,7 @@ async function refreshStatus() {
   renderCredStatus(st.credentials);
   $("nasne-host").value = st.settings.nasne_host || "";
   $("set-share-name").value = st.settings.share_name || "";
+  $("set-share-subdir").value = st.settings.share_subdir || "";
   $("set-concurrency").value = st.settings.concurrency;
   $("set-timeout").value = st.settings.timeout_sec;
   $("set-fix-default").checked = !!st.settings.fix_default;
@@ -469,6 +471,7 @@ function renderDebug(st) {
   const rows = [
     ["バージョン", "v" + st.version],
     ["保存先共有フォルダ", st.share_name || "(未設定)"],
+    ["保存先サブフォルダ", st.share_subdir || "(なし)"],
     ["保存先パス", st.share_dir || ""],
     ["保存先実体パス", st.share_realpath || ""],
     ["保存先の状態", st.share_writable ? "書き込み可"
@@ -724,6 +727,7 @@ $("settings-save").onclick = async () => {
   try {
     await api("POST", "/api/settings", {
       share_name: $("set-share-name").value.trim(),
+      share_subdir: $("set-share-subdir").value.trim(),
       concurrency: Number($("set-concurrency").value),
       timeout_sec: Number($("set-timeout").value),
       fix_default: $("set-fix-default").checked,

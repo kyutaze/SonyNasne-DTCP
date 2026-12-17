@@ -1,5 +1,8 @@
 #!/bin/sh
-# Nothing to do: the shared folder is created by the data-share worker,
-# rescued files stay in the shared folder across uninstall, and DSM
-# removes the package var directory (queue, settings, credentials).
+# Safety net for the preuninst deletion of package-private
+# data on a genuine uninstall (see common.sh
+# delete_var_contents).  Idempotent: if preuninst already
+# emptied var/, there is nothing left to do.
+. "$(dirname "$0")/common.sh"
+delete_var_contents
 exit 0

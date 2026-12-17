@@ -109,18 +109,29 @@ class Manager(object):
     def share_dir(self):
         if self.share_override is not None:
             return self.share_override
-        share_name = self.settings().get("share_name") or queue_lib.DEFAULT_SHARE_NAME
+        settings = self.settings()
+        share_name = settings.get("share_name") or queue_lib.DEFAULT_SHARE_NAME
+        share_subdir = (settings.get("share_subdir") or "").strip("/")
         # DSM data-share symlink: /var/packages/<pkg>/shares/<name>.
         # SYNOPKG_PKGDEST resolves to /volumeX/@appstore/<pkg>, so
         # deriving shares/ from target_dir.parent is wrong on DSM;
         # the canonical symlink root must be used instead.
         shares_root = os.environ.get("NASNE_RESCUE_SHARES")
         if shares_root:
-            return Path(shares_root) / share_name
-        canonical = Path("/var/packages") / queue_lib.PACKAGE_NAME / "shares"
-        if canonical.parent.exists():
-            return canonical / share_name
-        return self.target_dir.parent / "shares" / share_name
+            base = Path(shares_root) / share_name
+        else:
+            canonical = Path("/var/packages") / queue_lib.PACKAGE_NAME / "shares"
+            if canonical.parent.exists():
+                base = canonical / share_name
+            else:
+                base = self.target_dir.parent / "shares" / share_name
+        # Optional subfolder inside the share (e.g. the installing
+        # user's folder under the "homes" shared folder).  The
+        # data-share worker can only name a shared folder, so the
+        # subfolder part lives in settings instead.
+        if share_subdir:
+            return base / share_subdir
+        return base
 
     def share_status(self):
         """Destination share state for the UI.
@@ -140,6 +151,7 @@ class Manager(object):
             "share_dir": str(share),
             "share_realpath": os.path.realpath(str(share)),
             "share_name": self.settings().get("share_name"),
+            "share_subdir": self.settings().get("share_subdir") or "",
             "share_exists": share.is_dir(),
             # Judge by whether rescue output can actually be
             # written there, not by a bare existence check on

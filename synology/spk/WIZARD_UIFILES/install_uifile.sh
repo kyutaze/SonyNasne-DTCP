@@ -3,10 +3,24 @@
 # installation; the JSON written to $SYNOPKG_TEMP_LOGFILE is the UI).
 #
 # The shared-folder field is an editable combobox: pick an existing
-# shared folder, or type a new name to have it created.  Either way
-# the single answer key wizard_share_name feeds the data-share
-# worker in conf/resource, which grants the package user read/write
-# permission on that folder.  No default folder name is preset.
+# shared folder, or type a new name to have it created.  The answer
+# key wizard_share_name feeds the data-share worker in
+# conf/resource, which grants the package user read/write
+# permission on that folder.
+#
+# Default destination (Issue #5): when the user home service is on
+# and the installing user's home folder exists, the wizard presets
+# the "homes" shared folder plus a subfolder field preset to the
+# installing user's name, i.e. homes/<username>.  data-share can
+# only name a shared folder, not a path inside it, so the subfolder
+# part is a separate answer (wizard_share_subdir) that postinst
+# stores in settings and the manager appends to the share path.
+# The installing user comes from SYNOPKG_USERNAME, which DSM sets
+# for package scripts.  When no home folder is available the field
+# is preset to a new folder named after the package instead; either
+# way the field is never left empty, so browser autofill cannot
+# silently turn it into a shared folder named after the user (the
+# accident reported in Issue #5).  Both fields stay editable.
 #
 # Share enumeration is read-only (names only).  If enumeration or
 # python3 is unavailable, a static textfield wizard is emitted
@@ -31,8 +45,21 @@ if [ -z "$shares" ]; then
     done
 fi
 
+# Installing user's home folder, if the home service provides one.
+home_user=""
+if [ -n "$SYNOPKG_USERNAME" ] \
+        && printf '%s\n' "$shares" | grep -qx 'homes'; then
+    for vol in /volume[0-9]*; do
+        if [ -d "$vol/homes/$SYNOPKG_USERNAME" ]; then
+            home_user="$SYNOPKG_USERNAME"
+            break
+        fi
+    done
+fi
+
 if command -v python3 >/dev/null 2>&1; then
-    NASNE_RESCUE_SHARES="$shares" python3 - > "$SYNOPKG_TEMP_LOGFILE" <<'PYEOF'
+    NASNE_RESCUE_SHARES="$shares" NASNE_RESCUE_HOME_USER="$home_user" \
+        python3 - > "$SYNOPKG_TEMP_LOGFILE" <<'PYEOF'
 import json
 import os
 
@@ -43,15 +70,45 @@ for line in os.environ.get("NASNE_RESCUE_SHARES", "").splitlines():
         names.append(name)
 names.sort()
 
+home_user = os.environ.get("NASNE_RESCUE_HOME_USER", "").strip()
+if home_user and "homes" in names:
+    # Default: homes/<installing user>.  Keep "homes" at the head
+    # of the candidate list so the preset is visible first.
+    default_share = "homes"
+    default_subdir = home_user
+    names.remove("homes")
+    names.insert(0, "homes")
+    default_note = ("初期値は、インストールしているユーザーのホームフォルダ"
+                    " (homes/" + home_user + ") です。homes を選ぶ場合は"
+                    "サブフォルダにユーザー名が必要です (homes 直下には"
+                    "保存しません)。")
+    # DS216j rendered this textfield empty despite defaultValue
+    # (v0.5.1); make it required in the homes case so an empty
+    # field blocks the wizard instead of silently meaning
+    # homes root.  postinst also fills it from SYNOPKG_USERNAME
+    # as a second line of defence.
+    subdir_allow_blank = False
+    subdir_desc = ("保存先サブフォルダ (homes の場合はユーザー名、必須)")
+else:
+    # No home folder to preset: preset a new package-named folder
+    # so the field is never empty (browser autofill guard).
+    default_share = "@@PACKAGE@@"
+    default_subdir = ""
+    default_note = ("初期値は、新規作成される共有フォルダ @@PACKAGE@@ です。")
+    subdir_allow_blank = True
+    subdir_desc = "保存先サブフォルダ (共有フォルダ内のフォルダ名、空欄可)"
+
 wizard = [
     {
         "step_title": "@@DISPLAY_NAME@@ の設定",
         "invalid_next_disabled": True,
         "items": [
             {
-                "desc": "救出した録画の保存先となる共有フォルダを選んでください。"
-                        "既存の共有フォルダから選ぶか、新しい名前を入力すると"
-                        "その名前で新規作成します。選んだフォルダにはパッケージ用"
+                "desc": "救出した録画の保存先を選んでください。" + default_note
+                        + "既存の共有フォルダから選ぶか、新しい名前を入力すると"
+                        "その名前で新規作成します。保存先サブフォルダを指定すると"
+                        "共有フォルダ内のそのフォルダに保存します (空欄なら共有"
+                        "フォルダ直下)。選んだ共有フォルダにはパッケージ用"
                         "ユーザーへ読み書き権限が付与されます。アンインストール"
                         "しても共有フォルダと救出済みファイルは削除されません。"
             },
@@ -65,6 +122,7 @@ wizard = [
                         "mode": "local",
                         "displayField": "display",
                         "valueField": "value",
+                        "defaultValue": default_share,
                         "store": {
                             "xtype": "arraystore",
                             "fields": ["display", "value"],
@@ -75,6 +133,24 @@ wizard = [
                             "regex": {
                                 "expr": r"/^[^<>:*/?\"\\]+$/",
                                 "errorText": "共有フォルダ名として使えない文字が含まれています",
+                            },
+                        },
+                    }
+                ],
+            },
+            {
+                "type": "textfield",
+                "subitems": [
+                    {
+                        "key": "wizard_share_subdir",
+                        "desc": subdir_desc,
+                        "defaultValue": default_subdir,
+                        "emptyText": default_subdir,
+                        "validator": {
+                            "allowBlank": subdir_allow_blank,
+                            "regex": {
+                                "expr": r"/^([^<>:*?\"\\]+(\/[^<>:*?\"\\]+)*)?$/",
+                                "errorText": "サブフォルダ名として使えない文字が含まれています",
                             },
                         },
                     }
@@ -121,7 +197,8 @@ PYEOF
     fi
 fi
 
-# Fallback: static wizard with a plain text field (no preset name).
+# Fallback: static wizard with plain text fields, preset to a new
+# package-named folder so the field is never empty.
 cat > "$SYNOPKG_TEMP_LOGFILE" <<'EOF'
 [
     {
@@ -129,7 +206,7 @@ cat > "$SYNOPKG_TEMP_LOGFILE" <<'EOF'
         "invalid_next_disabled": true,
         "items": [
             {
-                "desc": "救出した録画の保存先となる共有フォルダ名を入力してください。既存の共有フォルダ名を指定した場合はそのフォルダに保存し、新しい名前の場合はその名前で新規作成します。パッケージ用ユーザーへ読み書き権限が付与されます。アンインストールしても共有フォルダと救出済みファイルは削除されません。"
+                "desc": "救出した録画の保存先となる共有フォルダ名を入力してください。初期値は新規作成される共有フォルダ @@PACKAGE@@ です。既存の共有フォルダ名を指定した場合はそのフォルダに保存し、新しい名前の場合はその名前で新規作成します。保存先サブフォルダを指定すると共有フォルダ内のそのフォルダに保存します (空欄なら共有フォルダ直下)。パッケージ用ユーザーへ読み書き権限が付与されます。アンインストールしても共有フォルダと救出済みファイルは削除されません。"
             },
             {
                 "type": "textfield",
@@ -137,12 +214,25 @@ cat > "$SYNOPKG_TEMP_LOGFILE" <<'EOF'
                     {
                         "key": "wizard_share_name",
                         "desc": "保存先共有フォルダ名 (既存名または新規名)",
+                        "defaultValue": "@@PACKAGE@@",
                         "validator": {
                             "allowBlank": false,
                             "regex": {
                                 "expr": "/^[^<>:*/?\"\\\\]+$/",
                                 "errorText": "共有フォルダ名として使えない文字が含まれています"
                             }
+                        }
+                    }
+                ]
+            },
+            {
+                "type": "textfield",
+                "subitems": [
+                    {
+                        "key": "wizard_share_subdir",
+                        "desc": "保存先サブフォルダ (共有フォルダ内のフォルダ名、空欄可)",
+                        "validator": {
+                            "allowBlank": true
                         }
                     }
                 ]

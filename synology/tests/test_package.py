@@ -59,6 +59,18 @@ class QueueLibTest(unittest.TestCase):
             queue_lib.save_settings(self.layout, {"concurrency": 99})
         with self.assertRaises(ValueError):
             queue_lib.save_settings(self.layout, {"port": 80})
+        # share_subdir: relative path inside the share (the wizard
+        # presets the installing user's name under "homes")
+        settings = queue_lib.save_settings(
+            self.layout, {"share_name": "homes", "share_subdir": "alice"})
+        self.assertEqual(settings["share_subdir"], "alice")
+        settings = queue_lib.save_settings(
+            self.layout, {"share_subdir": ""})
+        self.assertEqual(settings["share_subdir"], "")
+        for bad in ("../etc", "a/../b", "a//b", "."):
+            with self.assertRaises(ValueError):
+                queue_lib.save_settings(
+                    self.layout, {"share_subdir": bad})
 
     def test_auth_hash_verify(self):
         queue_lib.save_auth(self.layout, "correct horse battery")
@@ -557,6 +569,16 @@ class ShareDirTest(unittest.TestCase):
                 queue_lib.save_settings(mgr.layout, {"share_name": "DTV"})
                 self.assertEqual(mgr.share_dir(), shares / "DTV")
                 self.assertTrue(mgr.share_dir().is_dir())
+                # homes/<username> default (Issue #5): the subfolder
+                # part is appended to the share path
+                (shares / "homes" / "alice").mkdir(parents=True)
+                queue_lib.save_settings(
+                    mgr.layout,
+                    {"share_name": "homes", "share_subdir": "alice"})
+                self.assertEqual(
+                    mgr.share_dir(), shares / "homes" / "alice")
+                self.assertEqual(
+                    mgr.share_status()["share_subdir"], "alice")
             finally:
                 if old is None:
                     del os.environ["NASNE_RESCUE_SHARES"]
@@ -653,12 +675,17 @@ class BuildSpkTest(unittest.TestCase):
             self.assertIn('checksum="', info)
             self.assertIn('displayname="nasne 録画吸い出し機"', info)
             # wizard script is executable, offers existing-share
-            # selection with no preset folder name
+            # selection preset to homes/<installing user> when the
+            # user home service is on (Issue #5: an empty field
+            # caught browser autofill and created a shared folder
+            # named after the user), with a subfolder field for
+            # the part data-share cannot express
             self.assertTrue(wizard.mode & 0o111)
             self.assertIn("wizard_share_name", wizard_text)
             self.assertIn("combobox", wizard_text)
-            self.assertNotIn("defaultValue", wizard_text.split(
-                "wizard_share_name")[1].split("wizard_admin_password")[0])
+            self.assertIn("wizard_share_subdir", wizard_text)
+            self.assertIn("SYNOPKG_USERNAME", wizard_text)
+            self.assertIn("defaultValue", wizard_text)
             self.assertNotIn("@@", wizard_text)
             # data-share grant follows the wizard answer
             self.assertIn("{{wizard_share_name}}", resource)
@@ -686,7 +713,7 @@ class BuildSpkTest(unittest.TestCase):
             self.assertIn("manager.fallback.log", start_script)
             self.assertIn("/dev/null", start_script)
             self.assertNotIn("@@", start_script)
-            self.assertIn('version="0.5.0-0011"', info)
+            self.assertIn('version="0.5.3-0014"', info)
             import io
             with tarfile.open(fileobj=io.BytesIO(package_tgz),
                               mode="r:gz") as tar:
@@ -699,6 +726,162 @@ class BuildSpkTest(unittest.TestCase):
                              "ui/config", "bin/pydtcpip",
                              "THIRD_PARTY_NOTICES.txt"):
                 self.assertIn(expected, payload)
+
+
+class HomesGuardTest(unittest.TestCase):
+    """homes root must never become the destination (v0.5.1 bug:
+    wizard subfolder rendered empty on DS216j despite
+    defaultValue, storing share=homes, subdir="")."""
+
+    def run_postinst(self, var, env_extra):
+        env = dict(os.environ)
+        env.pop("wizard_share_name", None)
+        env.pop("wizard_share_subdir", None)
+        env.pop("SYNOPKG_USERNAME", None)
+        env["NASNE_RESCUE_VAR"] = str(var)
+        env.update(env_extra)
+        proc = subprocess.run(
+            [sys.executable, str(APP_DIR / "postinst.py")],
+            env=env, capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        return queue_lib.load_settings(Layout(var))
+
+    def test_homes_empty_subdir_filled_from_username(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = self.run_postinst(Path(tmp) / "var", {
+                "wizard_share_name": "homes",
+                "wizard_share_subdir": "",
+                "SYNOPKG_USERNAME": "markun",
+            })
+            self.assertEqual(settings["share_name"], "homes")
+            self.assertEqual(settings["share_subdir"], "markun")
+
+    def test_homes_empty_subdir_no_username_falls_back(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = self.run_postinst(Path(tmp) / "var", {
+                "wizard_share_name": "homes",
+                "wizard_share_subdir": "",
+            })
+            self.assertEqual(settings["share_name"], "nasne-rescue")
+            self.assertEqual(settings["share_subdir"], "")
+
+    def test_homes_explicit_subdir_kept(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = self.run_postinst(Path(tmp) / "var", {
+                "wizard_share_name": "homes",
+                "wizard_share_subdir": "alice/rescue",
+                "SYNOPKG_USERNAME": "markun",
+            })
+            self.assertEqual(settings["share_subdir"], "alice/rescue")
+
+    def test_upgrade_repairs_stored_homes_root(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            var = Path(tmp) / "var"
+            layout = Layout(var)
+            layout.ensure_dirs()
+            queue_lib.save_settings(layout, {
+                "share_name": "homes", "share_subdir": ""})
+            settings = self.run_postinst(var, {
+                "SYNOPKG_USERNAME": "markun"})
+            self.assertEqual(settings["share_name"], "homes")
+            self.assertEqual(settings["share_subdir"], "markun")
+
+    def test_non_homes_empty_subdir_untouched(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = self.run_postinst(Path(tmp) / "var", {
+                "wizard_share_name": "DTV",
+                "wizard_share_subdir": "",
+                "SYNOPKG_USERNAME": "markun",
+            })
+            self.assertEqual(settings["share_name"], "DTV")
+            self.assertEqual(settings["share_subdir"], "")
+
+
+class PostuninstTest(unittest.TestCase):
+    """postuninst deletes var contents only on UNINSTALL;
+    upgrades (which also run postuninst) must keep everything."""
+
+    def run_postuninst(self, status):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        var = root / "@appdata" / "nasne-rescue"
+        (var / "queue" / "queued").mkdir(parents=True)
+        (var / "config.json").write_text("{}")
+        (var / "credentials.env").write_text("dummy")
+        (var / "manager.log").write_text("log")
+        share = root / "DTV"
+        share.mkdir()
+        (share / "rescued.ts").write_text("keep")
+        # A symlink inside var pointing at the share must be
+        # removed as a link, never followed into the share.
+        (var / "share-link").symlink_to(share, target_is_directory=True)
+        scripts = SYNOLOGY_DIR / "spk" / "scripts"
+        env = dict(os.environ)
+        env["SYNOPKG_PKGNAME"] = "nasne-rescue"
+        env["SYNOPKG_PKGVAR"] = str(var)
+        env["SYNOPKG_PKGDEST"] = str(root / "@appstore" / "nasne-rescue")
+        if status is None:
+            env.pop("SYNOPKG_PKG_STATUS", None)
+        else:
+            env["SYNOPKG_PKG_STATUS"] = status
+        proc = subprocess.run(
+            ["/bin/sh", str(scripts / "postuninst")],
+            env=env, capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        return var, share
+
+    def test_uninstall_deletes_var_keeps_share(self):
+        var, share = self.run_postuninst("UNINSTALL")
+        self.assertEqual(list(var.iterdir()), [])
+        self.assertTrue((share / "rescued.ts").exists())
+
+    def test_upgrade_keeps_var(self):
+        var, share = self.run_postuninst("UPGRADE")
+        self.assertTrue((var / "credentials.env").exists())
+        self.assertTrue((var / "config.json").exists())
+
+    def test_unknown_status_keeps_var(self):
+        var, share = self.run_postuninst(None)
+        self.assertTrue((var / "credentials.env").exists())
+
+    def run_script(self, name, status, var_link=False):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        var = root / "@appdata" / "nasne-rescue"
+        var.mkdir(parents=True)
+        (var / "config.json").write_text("{}")
+        (var / ".hidden").write_text("x")
+        pkgvar = var
+        if var_link:
+            link = root / "var"
+            link.symlink_to(var, target_is_directory=True)
+            pkgvar = link
+        env = dict(os.environ)
+        env["SYNOPKG_PKGNAME"] = "nasne-rescue"
+        env["SYNOPKG_PKGVAR"] = str(pkgvar)
+        env["SYNOPKG_PKGDEST"] = str(root / "@appstore" / "nasne-rescue")
+        env["SYNOPKG_PKG_STATUS"] = status
+        scripts = SYNOLOGY_DIR / "spk" / "scripts"
+        proc = subprocess.run(
+            ["/bin/sh", str(scripts / name)],
+            env=env, capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        return var
+
+    def test_preuninst_uninstall_deletes_var(self):
+        var = self.run_script("preuninst", "UNINSTALL")
+        self.assertEqual(list(var.iterdir()), [])
+
+    def test_preuninst_upgrade_keeps_var(self):
+        var = self.run_script("preuninst", "UPGRADE")
+        self.assertTrue((var / "config.json").exists())
+
+    def test_postuninst_through_var_symlink(self):
+        var = self.run_script("postuninst", "UNINSTALL", var_link=True)
+        self.assertEqual(list(var.iterdir()), [])
+
 
 
 if __name__ == "__main__":

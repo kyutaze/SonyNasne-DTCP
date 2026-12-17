@@ -270,3 +270,93 @@
 - アップグレード時の var 保持と wizard 再表示の挙動。
 - 長期: Dart 製 DTCP コアのネイティブバイナリ化で Python 同梱を
   無くす選択肢 (救出経路への適合確認が前提)。
+
+## 10. v0.5.2: homes サブフォルダ空欄とアンインストール残留の修正 (2026-12-14)
+
+実機 (DS216j) で確認された2件の原因と修正。
+
+### homes 初期値でサブフォルダが空になる
+
+- 症状: ユーザーホームサービス有効化後の再インストールで、wizard の
+  保存先共有フォルダ初期値は `homes` になったが、サブフォルダ欄が空で
+  保存先が `/volume2/homes` 直下になった。
+- 原因の確定: wizard 説明文には「初期値は homes/markun」と表示されて
+  いた。説明文とサブフォルダ初期値は同じ `home_user` 変数
+  (`SYNOPKG_USERNAME` + `/volume*/homes/<ユーザー名>` の存在確認) から
+  生成されるため、ユーザー名取得と homes 検出は成功していた。
+  空だったのは textfield の `defaultValue` が DSM の wizard 描画で
+  欄に反映されなかったためで、空の回答がそのまま
+  `var/config.json` に保存されていた。combobox 側の初期値 `homes` は
+  反映されていた。
+- 修正 (多層):
+  1. wizard: homes 初期値の場合はサブフォルダを必須
+     (`allowBlank: false`) にし、空欄のまま進めない形にした。
+     `emptyText` にもユーザー名を入れた。
+  2. `postinst.py`: 保存先が `homes` でサブフォルダが空なら
+     `SYNOPKG_USERNAME` で補完する。ユーザー名が取れない場合は
+     homes 直下を保存先にせず、新規フォルダ `nasne-rescue` へ
+     フォールバックする (data-share の権限付与先と食い違う場合は
+     Web UI 設定で選び直すまで「見つかりません/書き込めません」
+     表示になり、homes 直下へ書くことはない)。
+  3. アップグレード時も、保存済み設定が homes+空サブフォルダなら
+     同じ補完で修復する。
+
+### アンインストール後も設定・資格情報・ログが残る
+
+- 症状: アンインストール wizard の文言は「キュー・設定・登録済み
+  資格情報は削除されます」だが、再インストール後も設定・資格情報
+  (登録日時そのまま)・ログが全部残っていた。
+- 原因の確定: `postuninst` が「DSM が var を消す」前提の no-op だった。
+  DSM 7 はパッケージ var (`@appdata/<pkg>`) をアンインストール後も
+  保持する仕様で、削除はパッケージ側の仕事 (SynoCommunity の
+  installer も `postuninst` で PKGVAR を空にする)。アップグレードは
+  アンインストール/インストールの連続で `postuninst` も走るため、
+  無条件削除はアップグレードで設定・資格情報を消す事故になる。
+- 修正: `postuninst` で `SYNOPKG_PKG_STATUS` が `UNINSTALL` の場合のみ
+  var の中身 (キュー・設定・資格情報・ログ) を削除する。`UPGRADE` や
+  未設定では一切消さない。削除対象は var 配下のみで、保存先共有
+  フォルダと救出済みファイルには触れない。var 内の symlink は
+  リンク自体だけを消し、リンク先は辿らない。アンインストール
+  wizard の文言にログも明記した。
+
+### テスト
+
+- 追加8件 (homes 補完/フォールバック/明示サブフォルダ維持/
+  アップグレード修復/非homes不変、postuninst の
+  UNINSTALL削除・UPGRADE保持・未設定保持、共有フォルダ側ファイルと
+  symlink 先の保全)。全31件合格 (skip 1)。
+- wizard 生成は homes あり/なし両方をシミュレーション確認
+  (homes 時: 共有フォルダ初期値 homes、サブフォルダ初期値ユーザー名、
+  必須。なし時: nasne-rescue 初期値、サブフォルダ空欄可)。
+
+### 実機確認ポイント
+
+- homes 有効環境で再インストールし、サブフォルダ欄にユーザー名が
+  入るか (入らなくても必須化で空のまま進めず、postinst 補完で
+  homes/<ユーザー名> になること)。
+- アンインストール後に再インストールし、設定・資格情報・ログが
+  初期状態に戻っていること。
+- アップグレード (上書きインストール) で設定・資格情報・キューが
+  保持されること。
+
+
+## 11. v0.5.3: アンインストール削除の二重化 (2026-12-15)
+
+v0.5.2 を DS216j でアンインストール→再インストールしても
+設定・資格情報・ログが残った。v0.5.2 の削除は postuninst のみで、
+`find "${PKG_VAR}/" -mindepth 1 -delete` に依存していた。
+postuninst 時点では `/var/packages/<pkg>/var` の symlink や
+`SYNOPKG_PKGVAR` が既に消えている可能性があり、また
+`find -delete` / `-mindepth` は BusyBox のビルド構成依存で、
+失敗は `2>/dev/null || true` に隠れていた。
+
+修正: 削除ロジックを `common.sh` の `delete_var_contents` に
+集約し、var が確実に存在する preuninst を主、postuninst を
+冪等な安全網として両方から呼ぶ。symlink は実体
+(`@appdata/<pkg>`) へ解決し、実体が見つからなければ
+`/volume*/@appdata/<pkg>` を走査する。削除は素の `rm -rf`
+(ドットファイル含む)。`SYNOPKG_PKG_STATUS=UNINSTALL` の
+時だけ消し、アップグレードでは一切消さない点は維持。
+削除実行は `SYNOPKG_TEMP_LOGFILE` に記録する。
+テストは preuninst 削除・アップグレード保持・symlink 経由
+削除を追加して34件合格。実機確認待ち。

@@ -1,5 +1,11 @@
 #!/bin/sh
-# Nothing to do: the shared folder is created by the data-share worker,
-# rescued files stay in the shared folder across uninstall, and DSM
-# removes the package var directory (queue, settings, credentials).
+# Delete package-private data (queue, settings, registered
+# credentials, logs) on a genuine uninstall.  This is the
+# primary deletion point: preuninst runs while the var
+# directory and its symlink still exist.  postuninst repeats
+# the same idempotent deletion as a safety net.  Upgrades
+# (SYNOPKG_PKG_STATUS=UPGRADE) keep everything.  The shared
+# folder and rescued files are never deleted.
+. "$(dirname "$0")/common.sh"
+delete_var_contents
 exit 0
