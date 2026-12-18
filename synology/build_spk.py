@@ -43,7 +43,7 @@ DISPLAY_NAME = "nasne 録画吸い出し機"
 PORT = 28580
 APP_ID = "com.markun.nasne-rescue"
 MAINTAINER = "markun"
-DEFAULT_VERSION = "0.5.3-0014"
+DEFAULT_VERSION = "0.5.4-0015"
 # The runtime user is sc-nasne-rescue (conf/privilege "username"
 # = "sc-" + PACKAGE) and must never be renamed: var/ files are
 # owned by it, and a rename orphans them under the old owner

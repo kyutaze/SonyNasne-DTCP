@@ -46,6 +46,14 @@ fi
 # happens only when DSM reports SYNOPKG_PKG_STATUS=UNINSTALL.
 # Anything else (including unset) keeps the data.
 #
+# The uninstall wizard (WIZARD_UIFILES/uninstall_uifile) offers
+# delete (wizard_delete_data, preselected) vs keep
+# (wizard_keep_data); DSM passes the answers as environment
+# variables.  Only an explicit wizard_keep_data=true keeps the
+# data for a later reinstall.  Every other case -- the delete
+# choice, or no wizard at all (synopkg CLI uninstall, variables
+# unset) -- deletes, preserving the pre-choice behaviour.
+#
 # Only contents of the var directory are removed; the
 # destination shared folder and rescued files live outside var/
 # and are never touched.  Plain rm -rf on the contents is used
@@ -53,6 +61,13 @@ fi
 # BusyBox build.  Symlinks inside var/ are removed as links.
 delete_var_contents() {
     [ "${SYNOPKG_PKG_STATUS:-}" = "UNINSTALL" ] || return 0
+    if [ "${wizard_keep_data:-}" = "true" ]; then
+        if [ -n "${SYNOPKG_TEMP_LOGFILE:-}" ]; then
+            echo "nasne-rescue: keeping package data in ${PKG_VAR} (uninstall, wizard_keep_data=true)" \
+                >> "${SYNOPKG_TEMP_LOGFILE}" 2>/dev/null || true
+        fi
+        return 0
+    fi
     _var="${PKG_VAR}"
     # Resolve the symlink to the real @appdata directory while
     # it still exists, so deletion cannot miss through a link

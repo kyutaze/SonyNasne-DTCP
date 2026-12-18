@@ -713,7 +713,7 @@ class BuildSpkTest(unittest.TestCase):
             self.assertIn("manager.fallback.log", start_script)
             self.assertIn("/dev/null", start_script)
             self.assertNotIn("@@", start_script)
-            self.assertIn('version="0.5.3-0014"', info)
+            self.assertIn('version="0.5.4-0015"', info)
             import io
             with tarfile.open(fileobj=io.BytesIO(package_tgz),
                               mode="r:gz") as tar:
@@ -801,7 +801,7 @@ class PostuninstTest(unittest.TestCase):
     """postuninst deletes var contents only on UNINSTALL;
     upgrades (which also run postuninst) must keep everything."""
 
-    def run_postuninst(self, status):
+    def run_postuninst(self, status, env_extra=None):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
@@ -825,10 +825,18 @@ class PostuninstTest(unittest.TestCase):
             env.pop("SYNOPKG_PKG_STATUS", None)
         else:
             env["SYNOPKG_PKG_STATUS"] = status
+        env.pop("wizard_keep_data", None)
+        env.pop("wizard_delete_data", None)
+        logfile = root / "temp.log"
+        env["SYNOPKG_TEMP_LOGFILE"] = str(logfile)
+        if env_extra:
+            env.update(env_extra)
         proc = subprocess.run(
             ["/bin/sh", str(scripts / "postuninst")],
             env=env, capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.temp_log = (logfile.read_text()
+                         if logfile.exists() else "")
         return var, share
 
     def test_uninstall_deletes_var_keeps_share(self):
@@ -845,7 +853,7 @@ class PostuninstTest(unittest.TestCase):
         var, share = self.run_postuninst(None)
         self.assertTrue((var / "credentials.env").exists())
 
-    def run_script(self, name, status, var_link=False):
+    def run_script(self, name, status, var_link=False, env_extra=None):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
@@ -863,6 +871,10 @@ class PostuninstTest(unittest.TestCase):
         env["SYNOPKG_PKGVAR"] = str(pkgvar)
         env["SYNOPKG_PKGDEST"] = str(root / "@appstore" / "nasne-rescue")
         env["SYNOPKG_PKG_STATUS"] = status
+        env.pop("wizard_keep_data", None)
+        env.pop("wizard_delete_data", None)
+        if env_extra:
+            env.update(env_extra)
         scripts = SYNOLOGY_DIR / "spk" / "scripts"
         proc = subprocess.run(
             ["/bin/sh", str(scripts / name)],
@@ -881,6 +893,66 @@ class PostuninstTest(unittest.TestCase):
     def test_postuninst_through_var_symlink(self):
         var = self.run_script("postuninst", "UNINSTALL", var_link=True)
         self.assertEqual(list(var.iterdir()), [])
+
+    def test_uninstall_keep_choice_keeps_var(self):
+        # wizard "keep" choice (Issue #6): data survives for a
+        # later reinstall, and the choice is logged.
+        var, share = self.run_postuninst("UNINSTALL", {
+            "wizard_keep_data": "true",
+            "wizard_delete_data": "false",
+        })
+        self.assertTrue((var / "credentials.env").exists())
+        self.assertTrue((var / "config.json").exists())
+        self.assertTrue((share / "rescued.ts").exists())
+        self.assertIn("keeping package data", self.temp_log)
+
+    def test_uninstall_delete_choice_deletes_var(self):
+        var, share = self.run_postuninst("UNINSTALL", {
+            "wizard_delete_data": "true",
+            "wizard_keep_data": "false",
+        })
+        self.assertEqual(list(var.iterdir()), [])
+        self.assertTrue((share / "rescued.ts").exists())
+
+    def test_uninstall_without_wizard_vars_deletes_var(self):
+        # No wizard (e.g. synopkg CLI uninstall): variables are
+        # unset and the previous delete behaviour applies.
+        var, share = self.run_postuninst("UNINSTALL")
+        self.assertEqual(list(var.iterdir()), [])
+        self.assertTrue((share / "rescued.ts").exists())
+
+    def test_preuninst_keep_choice_keeps_var(self):
+        var = self.run_script("preuninst", "UNINSTALL", env_extra={
+            "wizard_keep_data": "true",
+            "wizard_delete_data": "false",
+        })
+        self.assertTrue((var / "config.json").exists())
+        self.assertTrue((var / ".hidden").exists())
+
+    def test_upgrade_keeps_var_even_with_delete_choice(self):
+        var, share = self.run_postuninst("UPGRADE", {
+            "wizard_delete_data": "true",
+            "wizard_keep_data": "false",
+        })
+        self.assertTrue((var / "credentials.env").exists())
+        self.assertTrue((var / "config.json").exists())
+
+    def test_uninstall_wizard_offers_delete_or_keep(self):
+        wizard = json.loads(
+            (SYNOLOGY_DIR / "spk" / "WIZARD_UIFILES"
+             / "uninstall_uifile").read_text(encoding="utf-8"))
+        singleselect = [
+            item for step in wizard for item in step["items"]
+            if item.get("type") == "singleselect"]
+        self.assertEqual(len(singleselect), 1)
+        choices = {sub["key"]: sub["defaultValue"]
+                   for sub in singleselect[0]["subitems"]}
+        # Delete is preselected (previous behaviour); keep is
+        # the explicit opt-in.
+        self.assertEqual(choices, {
+            "wizard_delete_data": True,
+            "wizard_keep_data": False,
+        })
 
 
 
